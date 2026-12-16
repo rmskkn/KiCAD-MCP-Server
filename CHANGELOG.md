@@ -53,7 +53,8 @@ All notable changes to the KiCAD MCP Server project are documented here.
 - **`export_pcb_pdf`, `export_pcb_svg` and `export_pcb_dxf` work without
   `layers`.** KiCad 10's `kicad-cli pcb export pdf`, `svg` and `dxf` exit with
   code 1 when `--layers` is missing, so these tools failed unless you passed a
-  layer list. They now default to the layers defined in the board file.
+  layer list. They now pick default layers from the board file, one layer per
+  page (see below).
   `export_gerber_single` failed every time too: it called
   `kicad-cli pcb export gerber`, which does not exist. It now calls `gerbers`.
 
@@ -102,6 +103,27 @@ All notable changes to the KiCAD MCP Server project are documented here.
 - **`create_schematic` creates the target folder.** It failed with
   `FileNotFoundError` when the folder did not exist. It now creates the folder
   first, like `create_project`, `create_symbol` and `create_footprint`.
+
+- **`duplicate_component` honours `offset`, `offsetX`, `offsetY`, `count`
+  and `sourceReference`.** The schema listed them, but the tool ignored all
+  five and always placed one copy 5 mm to the right. `offset` or
+  `offsetX`/`offsetY` now place the copy relative to the source, `count`
+  makes several copies stepped by the offset with consecutive references, and
+  `sourceReference` works as another name for `reference`. The reply lists
+  every copy in `components`.
+
+- **`export_gerber_single` writes one file.** kicad-cli always writes a folder
+  with one file per layer and a job file, so the tool left a folder at
+  `outputPath`. It now plots into a temporary folder and moves the single layer
+  file to `outputPath`. Asking for more than one layer is an error that points
+  to `export_gerbers`.
+
+- **`export_pcb_pdf`, `export_pcb_svg` and `export_pcb_dxf` plot one layer per
+  page when you pass no `layers`.** The default stacked every board layer on
+  one page. It now plots the copper, silkscreen, mask and fab layers the board
+  has, one per page (PDF) or file (SVG, DXF, in a folder at `outputPath`), with
+  the board outline on each. An explicit `layers` list gives the same output as
+  before.
 
 - **`add_sheet_pin` puts the pin name inside the sheet box.** It wrote the
   text justification the wrong way round for pins on the right, left and
