@@ -59,6 +59,32 @@ def requested_position(params: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return {"x": x, "y": y, "unit": position.get("unit", "mm")}
 
 
+def _duplicate_offset(params: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The ``{x, y, unit}`` offset a duplicate call asks for, or None.
+
+    ``offset`` is ``{x, y, unit}`` (the zod schema's shape); flat
+    ``offsetX``/``offsetY`` (always mm, the JSON-RPC schema's shape) override
+    the matching component when both are given, so a caller can send either
+    shape, or mix them, without the two schemas disagreeing about which wins.
+    """
+    offset = params.get("offset")
+    x = y = None
+    unit = "mm"
+    if isinstance(offset, dict):
+        x = offset.get("x")
+        y = offset.get("y")
+        unit = offset.get("unit", "mm")
+    offset_x = params.get("offsetX")
+    offset_y = params.get("offsetY")
+    if offset_x is not None:
+        x = offset_x
+    if offset_y is not None:
+        y = offset_y
+    if x is None and y is None:
+        return None
+    return {"x": float(x or 0), "y": float(y or 0), "unit": unit}
+
+
 def _pad_number_key(number: str) -> Tuple:
     """Sort pad 2 before pad 10. A plain string sort does the opposite."""
     pieces = re.split(r"(\d+)", number or "")
@@ -1911,7 +1937,18 @@ class ComponentCommands(PlacementOptimizerCommands):
             }
 
     def duplicate_component(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Duplicate an existing component"""
+        """Duplicate an existing component, once or ``count`` times.
+
+        ``reference``/``sourceReference`` (aliases; giving both with
+        different values is rejected) name the source. ``offset``
+        (``{x, y, unit}``) and/or flat ``offsetX``/``offsetY`` (mm) place
+        copy *i* at ``source position + i * offset``; with neither given and
+        no ``position``, the legacy default of 5 mm on X applies. ``count``
+        (default 1) makes that many copies, with references auto-assigned
+        consecutively from the source's prefix; ``newReference`` is only
+        accepted with ``count`` 1. ``position`` is an absolute placement for
+        a single copy and is also only accepted with ``count`` 1.
+        """
         try:
             if not self.board:
                 return {
@@ -1921,6 +1958,17 @@ class ComponentCommands(PlacementOptimizerCommands):
                 }
 
             reference = params.get("reference")
+            source_reference = params.get("sourceReference")
+            if reference and source_reference and reference != source_reference:
+                return {
+                    "success": False,
+                    "message": "Conflicting source reference",
+                    "errorDetails": (
+                        f"reference ('{reference}') and sourceReference "
+                        f"('{source_reference}') disagree; give only one"
+                    ),
+                }
+            reference = reference or source_reference
             new_reference = params.get("newReference")
             position = params.get("position")
             rotation = params.get("rotation")
@@ -1929,7 +1977,41 @@ class ComponentCommands(PlacementOptimizerCommands):
                 return {
                     "success": False,
                     "message": "Missing parameters",
-                    "errorDetails": "reference is required",
+                    "errorDetails": "reference (or sourceReference) is required",
+                }
+
+            count = params.get("count", 1)
+            try:
+                count = int(count)
+            except (TypeError, ValueError):
+                count = None
+            if count is None or count < 1:
+                return {
+                    "success": False,
+                    "message": "Invalid count",
+                    "errorDetails": "count must be a positive integer",
+                }
+
+            if new_reference and count != 1:
+                return {
+                    "success": False,
+                    "message": "newReference is not supported with count > 1",
+                    "errorDetails": (
+                        "Omit newReference so each copy gets the next free "
+                        "reference automatically, or call duplicate_component "
+                        "once per explicit reference"
+                    ),
+                }
+
+            if position and count != 1:
+                return {
+                    "success": False,
+                    "message": "position is not supported with count > 1",
+                    "errorDetails": (
+                        "position places a single absolute copy; use offset "
+                        "or offsetX/offsetY so count copies step away from "
+                        "the source"
+                    ),
                 }
 
             # Find the source component
@@ -1941,75 +2023,87 @@ class ComponentCommands(PlacementOptimizerCommands):
                     "errorDetails": f"Could not find component: {reference}",
                 }
 
+            offset = _duplicate_offset(params) or {"x": 5.0, "y": 0.0, "unit": "mm"}
+
             # newReference is optional (the schema never required it): pick the
             # next free number with the source's reference prefix, the same rule
             # KiCad's own annotator uses, so "duplicate R12" without a name just
-            # works.
-            if not new_reference:
-                allocator = ReferenceAllocator(
-                    fp.GetReference() for fp in self.board.GetFootprints()
-                )
-                new_reference = allocator.next_for(reference)
+            # works. next_for()/next_free() mark the number used as they go, so
+            # repeated calls on the same allocator hand out consecutive numbers.
+            allocator = ReferenceAllocator(fp.GetReference() for fp in self.board.GetFootprints())
 
-            # Check if new reference already exists
-            if self.board.FindFootprintByReference(new_reference):
-                return {
-                    "success": False,
-                    "message": "Reference already exists",
-                    "errorDetails": f"A component with reference {new_reference} already exists",
-                }
+            source_pos = source.GetPosition()
+            created: List[Dict[str, Any]] = []
+            for i in range(1, count + 1):
+                copy_reference = new_reference if new_reference else allocator.next_for(reference)
 
-            # Duplicate() is the footprint's own copy: it clones every pad, field,
-            # graphic and 3D model and hands the copy a fresh UUID. The old code
-            # built a new FOOTPRINT by hand and copied pads with PAD.Copy(), a
-            # method KiCad 10's SWIG bindings no longer expose on PAD
-            # ("'PAD' object has no attribute 'Copy'"); PAD now only exposes
-            # ClonePad(), and FOOTPRINT.Duplicate() copies the whole footprint in
-            # one call without needing it. ``False`` keeps the duplicate out of
-            # any group the source belongs to.
-            new_module = pcbnew.Cast_to_FOOTPRINT(source.Duplicate(False))
-            new_module.SetReference(new_reference)
+                # Check if the reference already exists
+                if self.board.FindFootprintByReference(copy_reference):
+                    return {
+                        "success": False,
+                        "message": "Reference already exists",
+                        "errorDetails": (
+                            f"A component with reference {copy_reference} already exists"
+                        ),
+                    }
 
-            # Set position if provided, otherwise use offset from original
-            if position:
-                scale = (
-                    1000000
-                    if position.get("unit", "mm") == "mm"
-                    else (25400 if position.get("unit", "mm") == "mil" else 25400000)
-                )  # mm, mil, or inch to nm
-                x_nm = int(position["x"] * scale)
-                y_nm = int(position["y"] * scale)
+                # Duplicate() is the footprint's own copy: it clones every pad,
+                # field, graphic and 3D model and hands the copy a fresh UUID.
+                # The old code built a new FOOTPRINT by hand and copied pads
+                # with PAD.Copy(), a method KiCad 10's SWIG bindings no longer
+                # expose on PAD ("'PAD' object has no attribute 'Copy'"); PAD
+                # now only exposes ClonePad(), and FOOTPRINT.Duplicate() copies
+                # the whole footprint in one call without needing it. ``False``
+                # keeps the duplicate out of any group the source belongs to.
+                new_module = pcbnew.Cast_to_FOOTPRINT(source.Duplicate(False))
+                new_module.SetReference(copy_reference)
+
+                if position:
+                    scale = self._unit_to_nm(position.get("unit", "mm"))
+                    x_nm = int(position["x"] * scale)
+                    y_nm = int(position["y"] * scale)
+                else:
+                    scale = self._unit_to_nm(offset.get("unit", "mm"))
+                    x_nm = source_pos.x + int(offset["x"] * scale * i)
+                    y_nm = source_pos.y + int(offset["y"] * scale * i)
                 new_module.SetPosition(pcbnew.VECTOR2I(x_nm, y_nm))
-            else:
-                # Offset by 5mm
-                source_pos = source.GetPosition()
-                new_module.SetPosition(pcbnew.VECTOR2I(source_pos.x + 5000000, source_pos.y))
 
-            # Set rotation if provided, otherwise use same as original
-            if rotation is not None:
-                rotation_angle = pcbnew.EDA_ANGLE(rotation, pcbnew.DEGREES_T)
-                new_module.SetOrientation(rotation_angle)
-            else:
-                new_module.SetOrientation(source.GetOrientation())
+                # Set rotation if provided, otherwise use same as original
+                if rotation is not None:
+                    new_module.SetOrientation(pcbnew.EDA_ANGLE(rotation, pcbnew.DEGREES_T))
+                else:
+                    new_module.SetOrientation(source.GetOrientation())
 
-            # Add to board
-            self.board.Add(new_module)
+                # Add to board
+                self.board.Add(new_module)
 
-            # Get final position in mm
-            pos = new_module.GetPosition()
+                # Get final position in mm
+                pos = new_module.GetPosition()
+                created.append(
+                    {
+                        "reference": copy_reference,
+                        "value": new_module.GetValue(),
+                        "footprint": new_module.GetFPIDAsString(),
+                        "position": {
+                            "x": pos.x / 1000000,
+                            "y": pos.y / 1000000,
+                            "unit": "mm",
+                        },
+                        "rotation": new_module.GetOrientation().AsDegrees(),
+                        "layer": self.board.GetLayerName(new_module.GetLayer()),
+                    }
+                )
 
-            return {
+            refs = ", ".join(c["reference"] for c in created)
+            result: Dict[str, Any] = {
                 "success": True,
-                "message": f"Duplicated component {reference} to {new_reference}",
-                "component": {
-                    "reference": new_reference,
-                    "value": new_module.GetValue(),
-                    "footprint": new_module.GetFPIDAsString(),
-                    "position": {"x": pos.x / 1000000, "y": pos.y / 1000000, "unit": "mm"},
-                    "rotation": new_module.GetOrientation().AsDegrees(),
-                    "layer": self.board.GetLayerName(new_module.GetLayer()),
-                },
+                "message": f"Duplicated component {reference} to {refs}",
+                "components": created,
             }
+            # Keep the single-copy shape existing callers rely on.
+            if len(created) == 1:
+                result["component"] = created[0]
+            return result
 
         except Exception as e:
             logger.error(f"Error duplicating component: {str(e)}")

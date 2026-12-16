@@ -1467,30 +1467,65 @@ COMPONENT_TOOLS = [
     {
         "name": "duplicate_component",
         "title": "Duplicate Component",
-        "description": "Creates a copy of an existing component. If newReference is omitted, the next free number with the source's reference prefix is assigned.",
+        "description": (
+            "Creates one or more copies of an existing component. With count > 1, copy i lands "
+            "at the source position + i * offset, and references are auto-assigned consecutively "
+            "(newReference is only accepted with count 1). reference is an alias of "
+            "sourceReference; give only one, or the same value in both. offsetX/offsetY (mm) "
+            "override the matching component of offset when both are given. With neither "
+            "offset/offsetX/offsetY nor position given, each copy defaults to 5mm to the right "
+            "of the source."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "sourceReference": {
                     "type": "string",
-                    "description": "Reference of component to duplicate",
+                    "description": "Reference of component to duplicate (alias: reference)",
+                },
+                "reference": {
+                    "type": "string",
+                    "description": "Alias of sourceReference; give only one, or the same value in both",
                 },
                 "newReference": {
                     "type": "string",
-                    "description": "Reference designator for the new component; auto-assigned if omitted",
+                    "description": (
+                        "Reference designator for the new component; auto-assigned if omitted. "
+                        "Only accepted when count is 1 (or omitted)."
+                    ),
+                },
+                "offset": {
+                    "type": "object",
+                    "description": (
+                        "Offset from the source position for each copy (copy i at "
+                        "source + i*offset). offsetX/offsetY override its x/y if also given."
+                    ),
+                    "properties": {
+                        "x": {"type": "number"},
+                        "y": {"type": "number"},
+                        "unit": {"type": "string", "enum": ["mm", "inch", "mil"]},
+                    },
                 },
                 "offsetX": {
                     "type": "number",
-                    "description": "X offset from original position in mm",
+                    "description": "X offset from source position in mm; overrides offset.x if both are given",
                     "default": 0,
                 },
                 "offsetY": {
                     "type": "number",
-                    "description": "Y offset from original position in mm",
+                    "description": "Y offset from source position in mm; overrides offset.y if both are given",
                     "default": 0,
                 },
+                "count": {
+                    "type": "number",
+                    "description": (
+                        "Number of copies to create (default: 1). References of additional "
+                        "copies are auto-assigned consecutively; newReference is rejected when "
+                        "count > 1."
+                    ),
+                    "default": 1,
+                },
             },
-            "required": ["sourceReference"],
         },
     },
 ]

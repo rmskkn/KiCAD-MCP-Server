@@ -917,27 +917,59 @@ export function registerComponentTools(server: McpServer, callKicadScript: Comma
   // ------------------------------------------------------
   server.tool(
     "duplicate_component",
-    "Duplicate an existing PCB component at an offset position, optionally with a new reference designator. If newReference is omitted, the next free number with the source's reference prefix is assigned (e.g. duplicating R12 with no R13..R20 on the board yields R13). Pad net assignments are copied from the source as-is.",
+    "Duplicate an existing PCB component, optionally several times, at an offset from its position. With count > 1, copy i lands at source position + i * offset, and references are auto-assigned consecutively (newReference is only accepted with count 1; use sourceReference as an alias of reference). With neither offset/offsetX/offsetY nor position given, each copy defaults to 5mm to the right of the source. offsetX/offsetY override the matching component of offset when both are given. Pad net assignments are copied from the source as-is.",
     {
-      reference: z.string().describe("Reference of component to duplicate"),
+      reference: z
+        .string()
+        .optional()
+        .describe("Reference of component to duplicate (alias: sourceReference)"),
+      sourceReference: z
+        .string()
+        .optional()
+        .describe("Alias of reference; give only one, or the same value in both"),
       offset: z
         .object({
           x: z.number(),
           y: z.number(),
           unit: z.enum(["mm", "inch", "mil"]).optional(),
         })
-        .describe("Offset from original position"),
+        .optional()
+        .describe(
+          "Offset from the source position for each copy (copy i at source + i*offset). " +
+            "offsetX/offsetY override its x/y if also given. Defaults to {x: 5, y: 0, unit: mm} " +
+            "when neither offset nor offsetX/offsetY nor position is given.",
+        ),
+      offsetX: z
+        .number()
+        .optional()
+        .describe("X offset from the source position in mm; overrides offset.x if both are given"),
+      offsetY: z
+        .number()
+        .optional()
+        .describe("Y offset from the source position in mm; overrides offset.y if both are given"),
       newReference: z
         .string()
         .optional()
-        .describe("New reference designator; auto-assigned (next free number) if omitted"),
-      count: z.number().optional().describe("Number of duplicates (default: 1)"),
+        .describe(
+          "New reference designator; auto-assigned (next free number) if omitted. " +
+            "Only accepted when count is 1 (or omitted).",
+        ),
+      count: z
+        .number()
+        .optional()
+        .describe(
+          "Number of copies to create (default: 1). References of additional copies are " +
+            "auto-assigned consecutively; newReference is rejected when count > 1.",
+        ),
     },
-    async ({ reference, offset, newReference, count }) => {
+    async ({ reference, sourceReference, offset, offsetX, offsetY, newReference, count }) => {
       logger.debug(`Duplicating component: ${reference}`);
       const result = await callKicadScript("duplicate_component", {
         reference,
+        sourceReference,
         offset,
+        offsetX,
+        offsetY,
         newReference,
         count,
       });
