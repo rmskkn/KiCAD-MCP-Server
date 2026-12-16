@@ -69,6 +69,50 @@ def read_board_layer_names(board_path: str) -> List[str]:
     return _LAYER_NAME_RE.findall(match.group(1))
 
 
+# Copper layers use the ".Cu" suffix (F.Cu, B.Cu, In1.Cu, ...). These plus the
+# front/back silkscreen, soldermask and fab layers are the GUI Plot dialog's
+# usual "one sheet per layer" default set; Edge.Cuts is kept separate as a
+# *common* layer (drawn on every page/file) rather than mixed into the list,
+# mirroring KiCad's own Plot dialog. Internal (margin, courtyard, user-drawing,
+# adhesive/paste) layers are deliberately excluded — they're rarely wanted in
+# a default fab/assembly-reference plot and the board may not even define
+# them meaningfully.
+_DEFAULT_PLOT_EXTRA_LAYERS = ("F.SilkS", "B.SilkS", "F.Mask", "B.Mask", "F.Fab", "B.Fab")
+_DEFAULT_PLOT_COMMON_LAYER = "Edge.Cuts"
+
+
+def default_plot_layers(board_path: str) -> "tuple[List[str], List[str]]":
+    """Return ``(layers, common_layers)`` for a readable, GUI-like default plot.
+
+    Used by ``export_pcb_pdf``/``export_pcb_svg``/``export_pcb_dxf`` when the
+    caller omits ``layers``. Earlier behaviour defaulted to *every* layer
+    declared in the board file stacked onto one page/file via
+    ``read_board_layer_names`` — technically satisfies kicad-cli's
+    requirement that ``--layers`` not be empty, but the result is unreadable
+    (every copper, silkscreen, mask, fab, user and Edge.Cuts layer drawn on
+    top of each other).
+
+    This instead picks the board's own copper layers (in file order) plus
+    whichever of F/B.SilkS, F/B.Mask, F/B.Fab actually exist in the board's
+    ``(layers ...)`` block (empty/undeclared user layers are skipped), and
+    returns ``Edge.Cuts`` separately so callers can pass it as
+    ``--common-layers`` (drawn on every page/file as a board-outline
+    reference) instead of giving it its own page.
+
+    Returns ``([], [])`` if the board has no readable layers block — callers
+    should treat that the same as "no default available" and omit
+    ``--layers`` entirely, same as before.
+    """
+    names = read_board_layer_names(board_path)
+    if not names:
+        return [], []
+    present = set(names)
+    layers = [name for name in names if name.endswith(".Cu")]
+    layers += [name for name in _DEFAULT_PLOT_EXTRA_LAYERS if name in present]
+    common_layers = [_DEFAULT_PLOT_COMMON_LAYER] if _DEFAULT_PLOT_COMMON_LAYER in present else []
+    return layers, common_layers
+
+
 def _cli_name() -> str:
     """Executable basename for the current OS."""
     return "kicad-cli.exe" if platform.system() == "Windows" else "kicad-cli"

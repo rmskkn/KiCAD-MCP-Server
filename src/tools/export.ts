@@ -656,18 +656,26 @@ export function registerExportTools(server: McpServer, callKicadScript: CommandF
   // ------------------------------------------------------
   server.tool(
     "export_pcb_pdf",
-    "Plot the PCB layout to PDF via kicad-cli, exposing the full layer-plot option set (layer + common-layer lists, mirror, refdes/value exclusion, border+title, soldermask subtraction, DNP fab-layer modes, negative, black-and-white, theme, drill shape, and single/separate/multipage output modes). Rich CLI sibling of export_pdf. Reads the last SAVED state of the .kicad_pcb.",
+    "Plot the PCB layout to PDF via kicad-cli, exposing the full layer-plot option set (layer + common-layer lists, mirror, refdes/value exclusion, border+title, soldermask subtraction, DNP fab-layer modes, negative, black-and-white, theme, drill shape, and single/separate/multipage output modes). With no `layers` given, defaults to a readable one-layer-per-page plot (the board's copper + F/B silkscreen/mask/fab layers, Edge.Cuts as a common outline on every page, --mode-multipage) instead of stacking every board layer on one page. Rich CLI sibling of export_pdf. Reads the last SAVED state of the .kicad_pcb.",
     {
-      outputPath: z.string().describe("Output PDF file path (or directory in separate mode)"),
+      outputPath: z
+        .string()
+        .describe(
+          "Output PDF file path (a directory in modeSeparate; a single multi-page file in modeMultipage, which is also the default when layers is omitted)",
+        ),
       boardPath: z.string().optional().describe("Path to the .kicad_pcb (default: current board)"),
       layers: z
         .array(z.string())
         .optional()
-        .describe("Layers to plot, untranslated names e.g. ['F.Cu','B.Cu','Edge.Cuts']"),
+        .describe(
+          "Layers to plot, untranslated names e.g. ['F.Cu','B.Cu','Edge.Cuts']. If omitted, defaults to the board's copper + F/B silkscreen/mask/fab layers",
+        ),
       commonLayers: z
         .array(z.string())
         .optional()
-        .describe("Layers to include on every plot (e.g. ['Edge.Cuts'])"),
+        .describe(
+          "Layers to include on every plot (e.g. ['Edge.Cuts']). If omitted and layers is also omitted, defaults to ['Edge.Cuts'] (if present)",
+        ),
       drawingSheet: z.string().optional().describe("Path to a drawing sheet override"),
       defineVar: z
         .array(z.string())
@@ -706,7 +714,12 @@ export function registerExportTools(server: McpServer, callKicadScript: CommandF
         .optional()
         .describe("Single file; output path is full path; LAYER_LIST controls all layers"),
       modeSeparate: z.boolean().optional().describe("Plot the layers to individual PDF files"),
-      modeMultipage: z.boolean().optional().describe("Plot the layers to a single multi-page PDF"),
+      modeMultipage: z
+        .boolean()
+        .optional()
+        .describe(
+          "Plot the layers to a single multi-page PDF (default when layers is omitted and no mode flag is given)",
+        ),
     },
     async (args) => {
       logger.debug(`Exporting PCB PDF to: ${args.outputPath}`);
@@ -727,18 +740,26 @@ export function registerExportTools(server: McpServer, callKicadScript: CommandF
   // ------------------------------------------------------
   server.tool(
     "export_pcb_svg",
-    "Plot the PCB layout to SVG via kicad-cli, exposing the full layer-plot option set (layer + common-layer lists, mirror, soldermask subtraction, negative, black-and-white, theme, DNP fab-layer modes, page-size mode, fit-page-to-board, exclude-drawing-sheet, drill shape, single/multi output modes). Rich CLI sibling of export_svg. Reads the last SAVED state of the .kicad_pcb.",
+    "Plot the PCB layout to SVG via kicad-cli, exposing the full layer-plot option set (layer + common-layer lists, mirror, soldermask subtraction, negative, black-and-white, theme, DNP fab-layer modes, page-size mode, fit-page-to-board, exclude-drawing-sheet, drill shape, single/multi output modes). With no `layers` given, defaults to a readable one-file-per-layer plot (the board's copper + F/B silkscreen/mask/fab layers, Edge.Cuts as a common outline on every file, --mode-multi) in `outputPath` as a directory, instead of stacking every board layer into one file. Rich CLI sibling of export_svg. Reads the last SAVED state of the .kicad_pcb.",
     {
-      outputPath: z.string().describe("Output SVG file path (or directory in multi mode)"),
+      outputPath: z
+        .string()
+        .describe(
+          "Output SVG file path (a directory in modeMulti, which is also the default when layers is omitted)",
+        ),
       boardPath: z.string().optional().describe("Path to the .kicad_pcb (default: current board)"),
       layers: z
         .array(z.string())
         .optional()
-        .describe("Layers to plot, untranslated names e.g. ['F.Cu','B.Cu','Edge.Cuts']"),
+        .describe(
+          "Layers to plot, untranslated names e.g. ['F.Cu','B.Cu','Edge.Cuts']. If omitted, defaults to the board's copper + F/B silkscreen/mask/fab layers",
+        ),
       commonLayers: z
         .array(z.string())
         .optional()
-        .describe("Layers to include on every plot (e.g. ['Edge.Cuts'])"),
+        .describe(
+          "Layers to include on every plot (e.g. ['Edge.Cuts']). If omitted and layers is also omitted, defaults to ['Edge.Cuts'] (if present)",
+        ),
       drawingSheet: z.string().optional().describe("Path to a drawing sheet override"),
       defineVar: z
         .array(z.string())
@@ -782,7 +803,9 @@ export function registerExportTools(server: McpServer, callKicadScript: CommandF
       modeMulti: z
         .boolean()
         .optional()
-        .describe("Multi output; output path is a directory (GUI-like plotting)"),
+        .describe(
+          "Multi output; output path is a directory (GUI-like plotting; default when layers is omitted and no mode flag is given)",
+        ),
     },
     async (args) => {
       logger.debug(`Exporting PCB SVG to: ${args.outputPath}`);
@@ -803,18 +826,26 @@ export function registerExportTools(server: McpServer, callKicadScript: CommandF
   // ------------------------------------------------------
   server.tool(
     "export_pcb_dxf",
-    "Plot the PCB layout to DXF via kicad-cli, exposing the full layer-plot option set (layer + common-layer lists, refdes/value exclusion, soldermask subtraction, use-contours, use-drill-origin, border+title, output units, DNP fab-layer modes, drill shape, single/multi output modes). Reads the last SAVED state of the .kicad_pcb.",
+    "Plot the PCB layout to DXF via kicad-cli, exposing the full layer-plot option set (layer + common-layer lists, refdes/value exclusion, soldermask subtraction, use-contours, use-drill-origin, border+title, output units, DNP fab-layer modes, drill shape, single/multi output modes). With no `layers` given, defaults to a readable one-file-per-layer plot (the board's copper + F/B silkscreen/mask/fab layers, Edge.Cuts as a common outline on every file, --mode-multi) in `outputPath` as a directory, instead of stacking every board layer into one file. Reads the last SAVED state of the .kicad_pcb.",
     {
-      outputPath: z.string().describe("Output DXF file path (or directory in multi mode)"),
+      outputPath: z
+        .string()
+        .describe(
+          "Output DXF file path (a directory in modeMulti, which is also the default when layers is omitted)",
+        ),
       boardPath: z.string().optional().describe("Path to the .kicad_pcb (default: current board)"),
       layers: z
         .array(z.string())
         .optional()
-        .describe("Layers to plot, untranslated names e.g. ['F.Cu','B.Cu','Edge.Cuts']"),
+        .describe(
+          "Layers to plot, untranslated names e.g. ['F.Cu','B.Cu','Edge.Cuts']. If omitted, defaults to the board's copper + F/B silkscreen/mask/fab layers",
+        ),
       commonLayers: z
         .array(z.string())
         .optional()
-        .describe("Layers to include on every plot (e.g. ['Edge.Cuts'])"),
+        .describe(
+          "Layers to include on every plot (e.g. ['Edge.Cuts']). If omitted and layers is also omitted, defaults to ['Edge.Cuts'] (if present)",
+        ),
       drawingSheet: z.string().optional().describe("Path to a drawing sheet override"),
       defineVar: z
         .array(z.string())
@@ -854,7 +885,9 @@ export function registerExportTools(server: McpServer, callKicadScript: CommandF
       modeMulti: z
         .boolean()
         .optional()
-        .describe("Multi output; output path is a directory (GUI-like plotting)"),
+        .describe(
+          "Multi output; output path is a directory (GUI-like plotting; default when layers is omitted and no mode flag is given)",
+        ),
     },
     async (args) => {
       logger.debug(`Exporting PCB DXF to: ${args.outputPath}`);

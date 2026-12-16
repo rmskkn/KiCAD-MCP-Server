@@ -245,7 +245,11 @@ if utils_dir not in sys.path:
     sys.path.insert(0, utils_dir)
 
 # Import platform helper and add KiCAD paths
-from utils.kicad_cli import kicad_cli_not_found_message, read_board_layer_names, resolve_kicad_cli
+from utils.kicad_cli import (
+    default_plot_layers,
+    kicad_cli_not_found_message,
+    resolve_kicad_cli,
+)
 from utils.kicad_process import KiCADProcessManager, check_and_launch_kicad
 from utils.platform_helper import PlatformHelper
 from utils.project_settings_guard import preserve_project_settings
@@ -4476,6 +4480,14 @@ class KiCADInterface(SchematicHandlersMixin):
         exclusion, border+title, soldermask subtraction, DNP fab-layer modes,
         negative/B&W, theme, drill-shape, and the single/separate/multipage
         output modes. Reads the saved .kicad_pcb.
+
+        When ``layers`` is omitted, defaults to a readable one-layer-per-page
+        plot: the board's own copper + F/B silkscreen/mask/fab layers (see
+        ``default_plot_layers``), Edge.Cuts as a ``--common-layers`` outline
+        on every page, and ``--mode-multipage`` unless the caller explicitly
+        picked a mode. Passing ``layers`` explicitly reproduces the exact
+        prior behaviour (a single page with every requested layer stacked,
+        unless a mode flag is also given).
         """
         import subprocess
 
@@ -4499,20 +4511,56 @@ class KiCADInterface(SchematicHandlersMixin):
                 return {"success": False, "message": kicad_cli_not_found_message()}
 
             output_path = str(Path(output_path).expanduser().resolve())
-            parent = Path(output_path).parent
-            if parent:
-                Path(parent).mkdir(parents=True, exist_ok=True)
+
+            # kicad-cli pcb export pdf exits 1 if --layers is omitted (unlike
+            # gerbers/step/pos/etc, which default to every enabled layer).
+            # When the caller gives an explicit layers list, keep today's
+            # behaviour exactly: those layers, the caller's own commonLayers
+            # (if any), and whatever mode flag the caller set (default: a
+            # single page with every requested layer stacked).
+            #
+            # When layers is omitted, stacking *every* board layer onto one
+            # page is unreadable, so build a GUI-Plot-dialog-like default
+            # instead: the board's own copper + silkscreen/mask/fab layers,
+            # one per page, with Edge.Cuts as a --common-layers board-outline
+            # reference on every page (--mode-multipage), unless the caller
+            # explicitly picked a mode.
+            explicit_layers = params.get("layers")
+            if explicit_layers:
+                layers = explicit_layers
+                common_layers = params.get("commonLayers")
+                mode_single = bool(params.get("modeSingle"))
+                mode_separate = bool(params.get("modeSeparate"))
+                mode_multipage = bool(params.get("modeMultipage"))
+            else:
+                layers, default_common = default_plot_layers(board_path)
+                common_layers = params.get("commonLayers") or default_common
+                user_picked_mode = (
+                    params.get("modeSingle")
+                    or params.get("modeSeparate")
+                    or params.get("modeMultipage")
+                )
+                mode_single = bool(params.get("modeSingle"))
+                mode_separate = bool(params.get("modeSeparate"))
+                mode_multipage = bool(params.get("modeMultipage"))
+                if layers and not user_picked_mode:
+                    mode_multipage = True
+
+            # --mode-separate writes one PDF per layer into OUTPUT as a
+            # directory; every other mode (default/--mode-single and
+            # --mode-multipage) writes a single file at OUTPUT, so only
+            # pre-create OUTPUT itself as a directory in that one case.
+            if mode_separate:
+                Path(output_path).mkdir(parents=True, exist_ok=True)
+            else:
+                parent = Path(output_path).parent
+                if parent:
+                    Path(parent).mkdir(parents=True, exist_ok=True)
 
             cmd = [kicad_cli, "pcb", "export", "pdf", "--output", output_path]
 
-            # kicad-cli pcb export pdf exits 1 if --layers is omitted (unlike
-            # gerbers/step/pos/etc, which default to every enabled layer), so
-            # fall back to the board's own enabled-layer list rather than
-            # failing when the caller didn't ask for a specific subset.
-            layers = params.get("layers") or read_board_layer_names(board_path)
             if layers:
                 cmd += ["--layers", ",".join(layers) if isinstance(layers, list) else str(layers)]
-            common_layers = params.get("commonLayers")
             if common_layers:
                 cmd += [
                     "--common-layers",
@@ -4549,13 +4597,16 @@ class KiCADInterface(SchematicHandlersMixin):
                 "crossoutDnpFootprintsOnFabLayers": "--crossout-DNP-footprints-on-fab-layers",
                 "negative": "--negative",
                 "blackAndWhite": "--black-and-white",
-                "modeSingle": "--mode-single",
-                "modeSeparate": "--mode-separate",
-                "modeMultipage": "--mode-multipage",
             }
             for key, flag in flag_map.items():
                 if params.get(key):
                     cmd.append(flag)
+            if mode_single:
+                cmd.append("--mode-single")
+            if mode_separate:
+                cmd.append("--mode-separate")
+            if mode_multipage:
+                cmd.append("--mode-multipage")
 
             cmd.append(board_path)
 
@@ -4575,7 +4626,15 @@ class KiCADInterface(SchematicHandlersMixin):
                     "message": f"kicad-cli failed (exit {result.returncode}): "
                     f"{result.stderr.strip()}",
                 }
-            return {"success": True, "outputPath": output_path}
+            response = {"success": True, "outputPath": output_path}
+            if mode_separate:
+                try:
+                    response["outputFiles"] = sorted(
+                        str(p) for p in Path(output_path).iterdir() if p.is_file()
+                    )
+                except OSError:
+                    pass
+            return response
 
         except FileNotFoundError:
             return {"success": False, "message": kicad_cli_not_found_message()}
@@ -4592,6 +4651,13 @@ class KiCADInterface(SchematicHandlersMixin):
         subtraction, negative/B&W, theme, DNP fab-layer modes, page-size mode,
         fit-page, drill-shape, and single/multi output modes. Reads the saved
         .kicad_pcb.
+
+        When ``layers`` is omitted, defaults to a readable one-file-per-layer
+        plot into ``outputPath`` as a directory: the board's own copper + F/B
+        silkscreen/mask/fab layers, Edge.Cuts as a ``--common-layers`` outline
+        on every file, and ``--mode-multi`` unless the caller explicitly
+        picked a mode. Passing ``layers`` explicitly reproduces the exact
+        prior behaviour.
         """
         import subprocess
 
@@ -4615,18 +4681,41 @@ class KiCADInterface(SchematicHandlersMixin):
                 return {"success": False, "message": kicad_cli_not_found_message()}
 
             output_path = str(Path(output_path).expanduser().resolve())
-            parent = Path(output_path).parent
-            if parent:
-                Path(parent).mkdir(parents=True, exist_ok=True)
+
+            # Same default-layers fallback as export_pcb_pdf: this subcommand
+            # also exits 1 if --layers is omitted. See that handler for the
+            # full rationale; mirrored here with --mode-multi (one file per
+            # layer in a directory) as the readable default instead of
+            # --mode-multipage (PDF only has pages, SVG/DXF have files).
+            explicit_layers = params.get("layers")
+            if explicit_layers:
+                layers = explicit_layers
+                common_layers = params.get("commonLayers")
+                mode_single = bool(params.get("modeSingle"))
+                mode_multi = bool(params.get("modeMulti"))
+            else:
+                layers, default_common = default_plot_layers(board_path)
+                common_layers = params.get("commonLayers") or default_common
+                user_picked_mode = params.get("modeSingle") or params.get("modeMulti")
+                mode_single = bool(params.get("modeSingle"))
+                mode_multi = bool(params.get("modeMulti"))
+                if layers and not user_picked_mode:
+                    mode_multi = True
+
+            # --mode-multi treats OUTPUT as a directory (one file per layer,
+            # GUI-like plotting); every other mode writes a single file at
+            # OUTPUT, so only pre-create OUTPUT itself as a directory here.
+            if mode_multi:
+                Path(output_path).mkdir(parents=True, exist_ok=True)
+            else:
+                parent = Path(output_path).parent
+                if parent:
+                    Path(parent).mkdir(parents=True, exist_ok=True)
 
             cmd = [kicad_cli, "pcb", "export", "svg", "--output", output_path]
 
-            # Same default-layers fallback as export_pcb_pdf: this subcommand
-            # also exits 1 if --layers is omitted.
-            layers = params.get("layers") or read_board_layer_names(board_path)
             if layers:
                 cmd += ["--layers", ",".join(layers) if isinstance(layers, list) else str(layers)]
-            common_layers = params.get("commonLayers")
             if common_layers:
                 cmd += [
                     "--common-layers",
@@ -4663,12 +4752,14 @@ class KiCADInterface(SchematicHandlersMixin):
                 "crossoutDnpFootprintsOnFabLayers": "--crossout-DNP-footprints-on-fab-layers",
                 "fitPageToBoard": "--fit-page-to-board",
                 "excludeDrawingSheet": "--exclude-drawing-sheet",
-                "modeSingle": "--mode-single",
-                "modeMulti": "--mode-multi",
             }
             for key, flag in flag_map.items():
                 if params.get(key):
                     cmd.append(flag)
+            if mode_single:
+                cmd.append("--mode-single")
+            if mode_multi:
+                cmd.append("--mode-multi")
 
             cmd.append(board_path)
 
@@ -4688,7 +4779,15 @@ class KiCADInterface(SchematicHandlersMixin):
                     "message": f"kicad-cli failed (exit {result.returncode}): "
                     f"{result.stderr.strip()}",
                 }
-            return {"success": True, "outputPath": output_path}
+            response = {"success": True, "outputPath": output_path}
+            if mode_multi:
+                try:
+                    response["outputFiles"] = sorted(
+                        str(p) for p in Path(output_path).iterdir() if p.is_file()
+                    )
+                except OSError:
+                    pass
+            return response
 
         except FileNotFoundError:
             return {"success": False, "message": kicad_cli_not_found_message()}
@@ -4705,6 +4804,11 @@ class KiCADInterface(SchematicHandlersMixin):
         exclusion, soldermask subtraction, contours, drill origin, border+title,
         output units, DNP fab-layer modes, drill-shape, and single/multi output
         modes. Reads the saved .kicad_pcb.
+
+        When ``layers`` is omitted, defaults to a readable one-file-per-layer
+        plot into ``outputPath`` as a directory, same rule as
+        ``export_pcb_svg`` (copper + F/B silkscreen/mask/fab layers,
+        Edge.Cuts as a common outline, ``--mode-multi`` by default).
         """
         import subprocess
 
@@ -4728,18 +4832,39 @@ class KiCADInterface(SchematicHandlersMixin):
                 return {"success": False, "message": kicad_cli_not_found_message()}
 
             output_path = str(Path(output_path).expanduser().resolve())
-            parent = Path(output_path).parent
-            if parent:
-                Path(parent).mkdir(parents=True, exist_ok=True)
+
+            # Same default-layers fallback as export_pcb_pdf/svg: this
+            # subcommand also exits 1 if --layers is omitted, and defaults to
+            # --mode-multi (one file per layer in a directory) for the same
+            # readability reason.
+            explicit_layers = params.get("layers")
+            if explicit_layers:
+                layers = explicit_layers
+                common_layers = params.get("commonLayers")
+                mode_single = bool(params.get("modeSingle"))
+                mode_multi = bool(params.get("modeMulti"))
+            else:
+                layers, default_common = default_plot_layers(board_path)
+                common_layers = params.get("commonLayers") or default_common
+                user_picked_mode = params.get("modeSingle") or params.get("modeMulti")
+                mode_single = bool(params.get("modeSingle"))
+                mode_multi = bool(params.get("modeMulti"))
+                if layers and not user_picked_mode:
+                    mode_multi = True
+
+            # --mode-multi treats OUTPUT as a directory; every other mode
+            # writes a single file at OUTPUT.
+            if mode_multi:
+                Path(output_path).mkdir(parents=True, exist_ok=True)
+            else:
+                parent = Path(output_path).parent
+                if parent:
+                    Path(parent).mkdir(parents=True, exist_ok=True)
 
             cmd = [kicad_cli, "pcb", "export", "dxf", "--output", output_path]
 
-            # Same default-layers fallback as export_pcb_pdf: this subcommand
-            # also exits 1 if --layers is omitted.
-            layers = params.get("layers") or read_board_layer_names(board_path)
             if layers:
                 cmd += ["--layers", ",".join(layers) if isinstance(layers, list) else str(layers)]
-            common_layers = params.get("commonLayers")
             if common_layers:
                 cmd += [
                     "--common-layers",
@@ -4775,12 +4900,14 @@ class KiCADInterface(SchematicHandlersMixin):
                 "useContours": "--use-contours",
                 "useDrillOrigin": "--use-drill-origin",
                 "includeBorderTitle": "--include-border-title",
-                "modeSingle": "--mode-single",
-                "modeMulti": "--mode-multi",
             }
             for key, flag in flag_map.items():
                 if params.get(key):
                     cmd.append(flag)
+            if mode_single:
+                cmd.append("--mode-single")
+            if mode_multi:
+                cmd.append("--mode-multi")
 
             cmd.append(board_path)
 
@@ -4800,7 +4927,15 @@ class KiCADInterface(SchematicHandlersMixin):
                     "message": f"kicad-cli failed (exit {result.returncode}): "
                     f"{result.stderr.strip()}",
                 }
-            return {"success": True, "outputPath": output_path}
+            response = {"success": True, "outputPath": output_path}
+            if mode_multi:
+                try:
+                    response["outputFiles"] = sorted(
+                        str(p) for p in Path(output_path).iterdir() if p.is_file()
+                    )
+                except OSError:
+                    pass
+            return response
 
         except FileNotFoundError:
             return {"success": False, "message": kicad_cli_not_found_message()}

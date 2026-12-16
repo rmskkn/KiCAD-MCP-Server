@@ -178,7 +178,10 @@ class TestFlagConstruction:
 # --- export_pcb_pdf/svg/dxf default --layers (kicad-cli exit 1 without it) --
 # `kicad-cli pcb export pdf/svg/dxf` exits 1 if --layers is omitted, unlike
 # gerbers/step/pos/etc. which default to every enabled layer. These handlers
-# must fall back to the board's own (layers ...) list rather than failing.
+# must fall back to a readable GUI-Plot-dialog-like default (one layer per
+# page/file, Edge.Cuts as a common outline, multipage/multi mode) rather than
+# stacking every board layer onto a single page/file, and rather than
+# failing.
 
 _BOARD_WITH_LAYERS = """(kicad_pcb
 \t(layers
@@ -191,10 +194,19 @@ _BOARD_WITH_LAYERS = """(kicad_pcb
 )
 """
 
+_MODE_FLAG = {
+    "pcb_pdf": "--mode-multipage",
+    "pcb_svg": "--mode-multi",
+    "pcb_dxf": "--mode-multi",
+}
+
 
 class TestPlotDefaultLayers:
     @pytest.mark.parametrize("suffix", ["pcb_pdf", "pcb_svg", "pcb_dxf"])
-    def test_falls_back_to_board_layers_when_omitted(self, suffix, tmp_path):
+    def test_falls_back_to_default_layers_when_omitted(self, suffix, tmp_path):
+        """No explicit layers: copper layers go to --layers, Edge.Cuts goes to
+        --common-layers (not mixed into --layers), and the readable
+        multipage/multi mode flag is added automatically."""
         board = tmp_path / "board.kicad_pcb"
         board.write_text(_BOARD_WITH_LAYERS)
         iface = _make_iface()
@@ -205,10 +217,15 @@ class TestPlotDefaultLayers:
         assert result["success"] is True, result
         cmd = run.call_args.args[0]
         assert "--layers" in cmd
-        assert cmd[cmd.index("--layers") + 1] == "F.Cu,B.Cu,Edge.Cuts"
+        assert cmd[cmd.index("--layers") + 1] == "F.Cu,B.Cu"
+        assert "--common-layers" in cmd
+        assert cmd[cmd.index("--common-layers") + 1] == "Edge.Cuts"
+        assert _MODE_FLAG[suffix] in cmd
 
     @pytest.mark.parametrize("suffix", ["pcb_pdf", "pcb_svg", "pcb_dxf"])
     def test_explicit_layers_are_not_overridden(self, suffix, tmp_path):
+        """Explicit layers: today's exact prior behaviour — no common-layers
+        default, no automatic mode flag."""
         board = tmp_path / "board.kicad_pcb"
         board.write_text(_BOARD_WITH_LAYERS)
         iface = _make_iface()
@@ -219,11 +236,33 @@ class TestPlotDefaultLayers:
         assert result["success"] is True, result
         cmd = run.call_args.args[0]
         assert cmd[cmd.index("--layers") + 1] == "F.Cu"
+        assert "--common-layers" not in cmd
+        assert _MODE_FLAG[suffix] not in cmd
+
+    @pytest.mark.parametrize("suffix", ["pcb_pdf", "pcb_svg", "pcb_dxf"])
+    def test_explicit_mode_flag_is_respected_over_the_default(self, suffix, tmp_path):
+        """No explicit layers but an explicit mode flag: the default layer
+        set still applies, but the auto-multipage/multi selection is skipped
+        in favour of the caller's own mode choice."""
+        board = tmp_path / "board.kicad_pcb"
+        board.write_text(_BOARD_WITH_LAYERS)
+        iface = _make_iface()
+        iface._current_board_path = MagicMock(return_value=str(board))
+
+        result, run = _call(iface, suffix, {"outputPath": "/out/x", "modeSingle": True})
+
+        assert result["success"] is True, result
+        cmd = run.call_args.args[0]
+        assert "--mode-single" in cmd
+        assert _MODE_FLAG[suffix] not in cmd
+        # the default layer set is still applied even with an explicit mode
+        assert cmd[cmd.index("--layers") + 1] == "F.Cu,B.Cu"
 
     @pytest.mark.parametrize("suffix", ["pcb_pdf", "pcb_svg", "pcb_dxf"])
     def test_no_default_available_omits_the_flag(self, suffix, tmp_path):
         """A board file with no readable (layers ...) block: --layers is left
-        off rather than guessed at, same as kicad-cli's own default."""
+        off rather than guessed at, same as kicad-cli's own default, and no
+        mode flag is forced either (there's nothing to usefully paginate)."""
         board = tmp_path / "board.kicad_pcb"
         board.write_text("(kicad_pcb\n)\n")
         iface = _make_iface()
@@ -233,6 +272,8 @@ class TestPlotDefaultLayers:
 
         cmd = run.call_args.args[0]
         assert "--layers" not in cmd
+        assert "--common-layers" not in cmd
+        assert _MODE_FLAG[suffix] not in cmd
 
     def test_gerber_single_uses_the_gerbers_subcommand(self):
         """kicad-cli has no 'gerber' subcommand (only 'gerbers'); the old

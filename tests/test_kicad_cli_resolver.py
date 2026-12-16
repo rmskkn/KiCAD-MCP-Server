@@ -260,3 +260,77 @@ class TestMacosBundleCli:
         monkeypatch.setattr(kc.shutil, "which", lambda name: None)
         monkeypatch.setattr(kr, "macos_kicad_apps", lambda: [dmg, flat])
         assert kc.resolve_kicad_cli(force=True) == str(dmg_cli)
+
+
+# --------------------------------------------------------------------------- #
+# default_plot_layers() -- GUI-Plot-dialog-like one-layer-per-page/file default
+# --------------------------------------------------------------------------- #
+
+_FULL_BOARD_LAYERS = """(kicad_pcb
+\t(layers
+\t\t(0 "F.Cu" signal)
+\t\t(2 "B.Cu" signal)
+\t\t(9 "F.Adhes" user "F.Adhesive")
+\t\t(11 "B.Adhes" user "B.Adhesive")
+\t\t(13 "F.Paste" user)
+\t\t(15 "B.Paste" user)
+\t\t(5 "F.SilkS" user "F.Silkscreen")
+\t\t(7 "B.SilkS" user "B.Silkscreen")
+\t\t(1 "F.Mask" user)
+\t\t(3 "B.Mask" user)
+\t\t(17 "Dwgs.User" user "User.Drawings")
+\t\t(25 "Edge.Cuts" user)
+\t\t(27 "Margin" user)
+\t\t(31 "F.CrtYd" user "F.Courtyard")
+\t\t(35 "F.Fab" user)
+\t\t(33 "B.Fab" user)
+\t)
+)
+"""
+
+
+class TestDefaultPlotLayers:
+    def test_full_board_picks_copper_silk_mask_fab_and_common_edge_cuts(self, tmp_path):
+        """Copper first (board order), then F/B silk/mask/fab; Edge.Cuts is
+        returned separately as a common layer, not mixed into the list;
+        internal-only layers (adhesive, paste, margin, courtyard, user
+        drawing) are excluded."""
+        board = tmp_path / "board.kicad_pcb"
+        board.write_text(_FULL_BOARD_LAYERS)
+
+        layers, common = kc.default_plot_layers(str(board))
+
+        assert layers == [
+            "F.Cu",
+            "B.Cu",
+            "F.SilkS",
+            "B.SilkS",
+            "F.Mask",
+            "B.Mask",
+            "F.Fab",
+            "B.Fab",
+        ]
+        assert common == ["Edge.Cuts"]
+
+    def test_skips_layers_not_declared_in_the_board(self, tmp_path):
+        """A board missing e.g. silkscreen/fab layers in its own (layers ...)
+        block doesn't get them guessed into the default set."""
+        board = tmp_path / "board.kicad_pcb"
+        board.write_text(
+            '(kicad_pcb\n\t(layers\n\t\t(0 "F.Cu" signal)\n\t\t(2 "B.Cu" signal)\n\t)\n)\n'
+        )
+
+        layers, common = kc.default_plot_layers(str(board))
+
+        assert layers == ["F.Cu", "B.Cu"]
+        assert common == []
+
+    def test_no_layers_block_returns_empty(self, tmp_path):
+        board = tmp_path / "board.kicad_pcb"
+        board.write_text("(kicad_pcb\n)\n")
+
+        assert kc.default_plot_layers(str(board)) == ([], [])
+
+    def test_unreadable_board_returns_empty(self, tmp_path):
+        missing = tmp_path / "does_not_exist.kicad_pcb"
+        assert kc.default_plot_layers(str(missing)) == ([], [])
