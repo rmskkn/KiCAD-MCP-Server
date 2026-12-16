@@ -654,6 +654,25 @@ class IPCBackend(KiCADBackend):
         """Close current project (not supported via IPC)."""
         logger.warning("Closing projects via IPC is not supported")
 
+    def revert_board(self) -> Dict[str, Any]:
+        """Discard unsaved changes in the live KiCad editor, reloading the board from disk.
+
+        kipy's ``Board.revert()`` sends ``RevertDocument``, which reverts the
+        document open in the GUI to its last-saved state. kipy has no API to
+        report whether the live board has unsaved changes in the first place.
+        """
+        if not self.is_connected():
+            raise ConnectionError("Not connected to KiCAD")
+
+        try:
+            board = self._kicad.get_board()
+            board.revert()
+            self._notify_change("revert", {})
+            return {"success": True, "message": "Board reverted to the last saved state"}
+        except Exception as e:
+            logger.error(f"Failed to revert board: {e}")
+            return {"success": False, "message": "Failed to revert board", "errorDetails": str(e)}
+
     # Board Operations
     def get_board(self) -> BoardAPI:
         """Get board API for real-time manipulation."""

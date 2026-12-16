@@ -61,6 +61,7 @@ class _FakeIPCBackend:
         self.save_calls = 0
         self.save_as_paths = []
         self.save_as_overwrites = []
+        self.revert_calls = 0
 
     def connect(self):
         self.connected = True
@@ -91,6 +92,10 @@ class _FakeIPCBackend:
         else:
             self.save_calls += 1
         return {"success": True, "message": "saved via ipc backend"}
+
+    def revert_board(self):
+        self.revert_calls += 1
+        return {"success": True, "message": "Board reverted to the last saved state"}
 
 
 def _make_iface(command_routes, ipc_backend, use_ipc=True, board=None):
@@ -621,9 +626,10 @@ class TestNewBoardLifecycleRouting:
         assert saved["boardPath"] == iface._normalize_board_path(new_path)
 
         reloaded = iface.handle_command("reload_board", {})
-        assert reloaded["success"] is False
-        assert "No board loaded" not in reloaded["message"]
-        assert str(new_path.resolve()) in reloaded["message"]
+        assert reloaded["success"] is True
+        assert reloaded["_backend"] == "ipc"
+        assert reloaded["boardPath"] == str(new_path.resolve())
+        assert backend.revert_calls == 1
 
         ipc_save_count = backend.save_calls
         closed = iface.handle_command("close_project", {"save": True})

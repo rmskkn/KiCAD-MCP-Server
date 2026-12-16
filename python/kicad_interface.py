@@ -2538,7 +2538,62 @@ class KiCADInterface(SchematicHandlersMixin):
         )
         if not board_path:
             return {"success": False, "message": "No board loaded and no boardPath provided"}
+
+        # When IPC owns the live board, pcbnew.LoadBoard would load a second,
+        # disconnected copy into the server's SWIG fallback; it does not touch
+        # the document open in the KiCad editor and the GUI keeps its unsaved
+        # changes. Revert the GUI's own document instead.
+        if self._ipc_owns_live_board(board_path):
+            return self._ipc_revert_board(board_path)
+
         return self._handle_open_board({"boardPath": board_path})
+
+    def _ipc_revert_board(self, board_path: str) -> Dict[str, Any]:
+        """Discard unsaved edits in the live KiCad editor via IPC (board.revert())."""
+        ipc_backend = getattr(self, "ipc_backend", None)
+        if not ipc_backend or not ipc_backend.is_connected():
+            return {
+                "success": False,
+                "message": "Cannot reload the live KiCad board: the IPC connection is not available",
+                "errorDetails": (
+                    "KiCad owns this board over IPC but is not reachable. Reload it from "
+                    "KiCad's File menu, or close and reopen the board, instead."
+                ),
+                "_backend": "ipc",
+            }
+
+        try:
+            result = ipc_backend.revert_board()
+        except Exception as exc:  # noqa: BLE001 - surface as a tool error, not a crash
+            return {
+                "success": False,
+                "message": "Failed to revert the live KiCad board",
+                "errorDetails": str(exc),
+                "_backend": "ipc",
+            }
+
+        if not result.get("success"):
+            result.setdefault("_backend", "ipc")
+            return result
+
+        # Keep the SWIG fallback copy in step with the GUI's reverted board,
+        # so a later IPC disconnect falls back to the same state the user
+        # sees now rather than the stale pre-revert copy.
+        reloaded = self._safe_load_board(board_path)
+        if reloaded is not None:
+            self.board = reloaded
+            self._update_command_handlers()
+            self._record_board_signature()
+        self._last_auto_save_status = None
+
+        return {
+            "success": True,
+            "message": f"Reverted board to the last saved state: {os.path.basename(board_path)}",
+            "boardPath": board_path,
+            "sessionBackend": "ipc",
+            "_backend": "ipc",
+            "_realtime": True,
+        }
 
     def _handle_discard_or_reload(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Discard in-memory state and reload from disk."""
@@ -2637,7 +2692,13 @@ class KiCADInterface(SchematicHandlersMixin):
         self._connect_ipc_if_kicad_started()
         board_path = params.get("boardPath") or self._authoritative_board_path()
         state = self._dirty_state(board_path)
-        return {"success": True, "boardPath": board_path, **state}
+        # is_dirty is not in IPC_CAPABLE_COMMANDS/IPC_DIRECT_COMMANDS, so the
+        # dispatcher's default backend label is "swig" unless the handler
+        # names its own. _dirty_state() already answers IPC-aware (dirty is
+        # None with a reason when IPC owns the live board); report the same
+        # backend get_backend_state does, or the reply contradicted itself.
+        backend = self._backend_status()["backend"]
+        return {"success": True, "boardPath": board_path, "_backend": backend, **state}
 
     def _handle_batch_move_components(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Batch move wrapper that preserves the external-edit save guard."""
