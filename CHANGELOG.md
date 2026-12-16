@@ -4,7 +4,104 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ## [Unreleased]
 
+### New Tools
+
+- **`delete_no_connect` removes a no-connect flag.** Nothing could remove a
+  flag placed with `add_no_connect` or `batch_add_no_connects`, so a flag on a
+  pin that was later wired or deleted stayed as an ERC warning. It takes the
+  same `position`, or `componentRef` and `pinNumber`, as `add_no_connect`.
+
 ### Bug Fixes
+
+- **`suggest_jlcpcb_alternatives` finds alternatives.** It passed the part's
+  subcategory (for example "MOSFETs") to the category filter, which checks the
+  broader category column ("Transistors/Thyristors"), so every call answered
+  "No alternatives found". It now filters on the subcategory and package. For
+  C15127 it returns same-package MOSFETs such as C8545.
+
+- **`audit_via_nets` accepts a reference board with any file name.**
+  `pcbnew.LoadBoard` picks the file format from the extension, so a reference
+  such as `board.kicad_pcb.orig` loaded as nothing and the tool failed with
+  `'NoneType' object has no attribute 'GetTracks'`. Both boards now load with
+  the KiCad format set explicitly, and a board that fails to load gives a clear
+  error.
+
+- **`add_gnd_stitching_vias` and seven other board tools save the board.** On
+  the SWIG backend the server writes the `.kicad_pcb` after a board edit only
+  for tools on its auto-save list. `add_gnd_stitching_vias`,
+  `suggest_placement` (with `apply: true`), `align_components`,
+  `duplicate_component`, `place_component_array`, `copy_routing_pattern`,
+  `route_differential_pair` and `set_design_rules` were missing from it. Their
+  edits stayed in memory, `is_dirty` reported a clean board, and a reload lost
+  them. They now save like `add_via`. A `dryRun` preview still writes nothing.
+
+- **`copy_routing_pattern` copies only the source group's copper.** It copied
+  every trace and via on any net the source pads touch. Copying between two
+  transistors that share GND duplicated the board's GND stitching (306 traces
+  and 74 vias in one case) and shorted the board. A trace or via now also has
+  to lie within 5 mm of the source pads.
+
+- **`duplicate_component` works on KiCad 10 and no longer requires
+  `newReference`.** Every call failed with
+  `'PAD' object has no attribute 'Copy'`, because KiCad 10 removed
+  `PAD.Copy()`. The tool now copies the
+  footprint with `FOOTPRINT.Duplicate()`, which keeps pads, fields and 3D
+  models and gives the copy a new UUID. The schema always marked
+  `newReference` optional, but the handler rejected calls without it. When you
+  leave it out, the copy gets the next free number with the source's prefix.
+
+- **`export_pcb_pdf`, `export_pcb_svg` and `export_pcb_dxf` work without
+  `layers`.** KiCad 10's `kicad-cli pcb export pdf`, `svg` and `dxf` exit with
+  code 1 when `--layers` is missing, so these tools failed unless you passed a
+  layer list. They now default to the layers defined in the board file.
+  `export_gerber_single` failed every time too: it called
+  `kicad-cli pcb export gerber`, which does not exist. It now calls `gerbers`.
+
+- **`list_schematic_nets` lists every net of a hierarchical design.** It built
+  its list from label elements only, so power nets (GND, +12V, +3V3) and
+  KiCad's `unconnected-*` nets were missing: 30 of the 86 nets on a 5-sheet
+  board. Its pin count came from a separate root-sheet counter and read 0 even
+  when `connections` listed pins. The tool now reads the netlist from
+  `kicad-cli sch export netlist`, falls back to its own parser (now with power
+  nets on every sheet) without kicad-cli, and names the source in `net_source`.
+  The pin count equals the length of `connections`. With kicad-cli, a label
+  connected to no pins is no longer reported as a net; `list_floating_labels`
+  reports those.
+
+- **`list_schematic_labels` returns hierarchical labels.** It skipped
+  `hierarchical_label` elements. They now come back with
+  `type: "hierarchical"`, and `labelType` accepts `"hierarchical"`.
+
+- **Deleting a component or sheet with `deleteAttachedLabels` removes what was
+  attached to it.** `delete_schematic_component` removed only labels sitting
+  exactly on a deleted pin. The stub wires and off-pin labels from
+  `connect_passthrough` and the no-connect flags on the deleted pins stayed
+  behind. The option now removes those too. A wire whose far end still reaches
+  another pin, a sheet pin, a hierarchical label or another wire stays.
+  `remove_hierarchical_sheet` gets the same `deleteAttachedLabels` option for
+  the wires, labels and flags on its sheet pins. Both options default to
+  `false`.
+
+- **`is_dirty`, `reload_board` and `discard_or_reload` work with a live
+  KiCad.** With the IPC backend active, `is_dirty` reported `_backend: "swig"`,
+  and `reload_board` and `discard_or_reload` loaded the file with
+  `pcbnew.LoadBoard`, which left the board open in KiCad untouched and usually
+  failed. `is_dirty` now reports the IPC backend. kipy cannot tell whether the
+  live board has unsaved changes, so `dirty` stays `null` with a reason. The
+  two reload tools now revert the board open in KiCad with KiCad's own
+  `board.revert()`, and refuse with a clear message when the IPC connection is
+  down.
+
+- **`add_schematic_component` writes KiCad's indentation.** It spliced new
+  symbol blocks in with space indentation and kept the original tab depth of
+  `(effects ...)` blocks copied from the library. KiCad still loaded the file,
+  but `validate_schematic` reported `indent_depth_mismatch` for every new part.
+  The tool now formats the block like KiCad, one tab per nesting level.
+  `batch_add_components` uses the same code and is fixed too.
+
+- **`create_schematic` creates the target folder.** It failed with
+  `FileNotFoundError` when the folder did not exist. It now creates the folder
+  first, like `create_project`, `create_symbol` and `create_footprint`.
 
 - **`add_sheet_pin` puts the pin name inside the sheet box.** It wrote the
   text justification the wrong way round for pins on the right, left and
