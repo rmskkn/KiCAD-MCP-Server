@@ -144,6 +144,7 @@ export const toolCategories: ToolCategory[] = [
       "add_schematic_net_label",
       "delete_schematic_net_label",
       "add_no_connect",
+      "delete_no_connect",
       "connect_to_net",
       "connect_passthrough",
       "get_net_connections",

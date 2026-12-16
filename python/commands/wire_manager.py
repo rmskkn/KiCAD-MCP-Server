@@ -1082,6 +1082,68 @@ class WireManager:
             return False
 
     @staticmethod
+    def delete_no_connect(
+        schematic_path: Path,
+        position: List[float],
+        tolerance: float = 0.5,
+    ) -> bool:
+        """
+        Delete a no-connect flag from the schematic at the given position.
+
+        Mirrors delete_wire/delete_label: the first ``(no_connect (at x y))``
+        within ``tolerance`` mm of ``position`` (in either axis) is removed.
+        There is normally at most one no-connect flag per pin, so no
+        ambiguity check is needed (unlike delete_label's bare-name lookup).
+
+        Args:
+            schematic_path: Path to .kicad_sch file
+            position: [x, y] coordinates of the no-connect flag (same
+                coordinate convention as add_no_connect — a pin's world
+                position in mm)
+            tolerance: Maximum coordinate difference to consider a match (mm)
+
+        Returns:
+            True if a no-connect flag was found and removed, False otherwise
+        """
+        try:
+            sch_content, newline = read_text_preserve_newline(schematic_path)
+
+            sch_data = sexpdata.loads(sch_content)
+
+            _SYM_NO_CONNECT = Symbol("no_connect")
+            px, py = position
+
+            for i, item in enumerate(sch_data):
+                if not (isinstance(item, list) and len(item) > 0 and item[0] == _SYM_NO_CONNECT):
+                    continue
+                at_entry = next(
+                    (
+                        p
+                        for p in item[1:]
+                        if isinstance(p, list) and len(p) >= 3 and p[0] == _SYM_AT
+                    ),
+                    None,
+                )
+                if at_entry is None:
+                    continue
+                x, y = float(at_entry[1]), float(at_entry[2])
+                if abs(x - px) < tolerance and abs(y - py) < tolerance:
+                    del sch_data[i]
+                    write_text_atomic(schematic_path, kicad_dumps(sch_data), newline)
+                    logger.info(f"Deleted no-connect flag at {position}")
+                    return True
+
+            logger.warning(f"No matching no-connect flag found at {position}")
+            return False
+
+        except Exception as e:
+            logger.error(f"Error deleting no-connect: {e}")
+            import traceback
+
+            logger.error(traceback.format_exc())
+            return False
+
+    @staticmethod
     def delete_wire(
         schematic_path: Path,
         start_point: List[float],

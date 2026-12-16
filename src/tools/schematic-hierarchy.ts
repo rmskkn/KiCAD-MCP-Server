@@ -40,7 +40,8 @@ export function registerSchematicHierarchyTools(server: McpServer, callKicadScri
   // Remove a hierarchical sheet reference from a parent
   server.tool(
     "remove_hierarchical_sheet",
-    "Remove a hierarchical-sheet reference from a parent schematic (the reverse of add_hierarchical_sheet). Identify the sheet by sheetName (matches the sheet's name property) or by subsheetPath (matched by basename against the sheet's file property). Deletes the (sheet ...) block and any matching (sheet_instances) page entry. Does NOT delete the sub-sheet .kicad_sch file on disk.",
+    "Remove a hierarchical-sheet reference from a parent schematic (the reverse of add_hierarchical_sheet). Identify the sheet by sheetName (matches the sheet's name property) or by subsheetPath (matched by basename against the sheet's file property). Deletes the (sheet ...) block and any matching (sheet_instances) page entry. Does NOT delete the sub-sheet .kicad_sch file on disk. " +
+      "With deleteAttachedLabels, the sheet's own pins are cleaned up on the parent side too: any no-connect flag on a sheet pin, any net label sitting exactly on a sheet pin, and any wire stub that ran from a sheet pin to a dead end (together with a label/no-connect at that dead end) are removed — otherwise they stay as permanent ERC warnings since the sheet pins they referenced no longer exist. A wire whose far end still reaches a remaining pin or the rest of the net is left alone. Default false for backward compatibility.",
     {
       schematicPath: z.string().describe("Path to the parent .kicad_sch"),
       sheetName: z
@@ -51,12 +52,31 @@ export function registerSchematicHierarchyTools(server: McpServer, callKicadScri
         .string()
         .optional()
         .describe("Sub-sheet file to remove (matched by basename against the Sheetfile property)"),
+      deleteAttachedLabels: z
+        .boolean()
+        .optional()
+        .describe(
+          "Also delete no-connect flags, net labels, and dangling wire stubs left on the " +
+            "removed sheet's pins (parent-side), unless still needed elsewhere (default false)",
+        ),
     },
     async (args: any) => {
       const r = await callKicadScript("remove_hierarchical_sheet", args);
       if (!r.success)
         return { content: [{ type: "text", text: `Failed: ${r.message || "Unknown error"}` }] };
-      return { content: [{ type: "text", text: r.message }] };
+      const cleanupParts: string[] = [];
+      if (Array.isArray(r.deleted_labels) && r.deleted_labels.length > 0) {
+        cleanupParts.push(`${r.deleted_labels.length} attached label(s)`);
+      }
+      if (Array.isArray(r.deleted_no_connects) && r.deleted_no_connects.length > 0) {
+        cleanupParts.push(`${r.deleted_no_connects.length} no-connect flag(s)`);
+      }
+      if (Array.isArray(r.deleted_wires) && r.deleted_wires.length > 0) {
+        cleanupParts.push(`${r.deleted_wires.length} dangling wire stub(s)`);
+      }
+      const cleanupNote =
+        cleanupParts.length > 0 ? ` (also removed ${cleanupParts.join(", ")})` : "";
+      return { content: [{ type: "text", text: `${r.message}${cleanupNote}` }] };
     },
   );
 

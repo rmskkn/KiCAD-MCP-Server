@@ -5,9 +5,9 @@
      in this file are preserved, so improving the wording here is safe. -->
 
 **Version:** 2.10.0
-**Tools registered on the server:** 263
-**Tools indexed for keyword discovery:** 263 in 21 categories
-**Last updated:** 2026-11-22
+**Tools registered on the server:** 264
+**Tools indexed for keyword discovery:** 264 in 21 categories
+**Last updated:** 2026-12-16
 
 ## How to read this document
 
@@ -201,7 +201,7 @@ _Source: `src/tools/export.ts`_
 
 ---
 
-## Schematic (50 tools)
+## Schematic (51 tools)
 
 _Source: `src/tools/schematic.ts`_
 
@@ -217,6 +217,7 @@ _Source: `src/tools/schematic.ts`_
 | `add_schematic_wire`                  | Add wire segment between two points                                                                                                                  | `schematic`             |
 | `add_schematic_net_label`             | Add net label to schematic                                                                                                                           | Essential + `schematic` |
 | `add_no_connect`                      | Add no-connect flag (X marker) to an unconnected pin                                                                                                 | `schematic`             |
+| `delete_no_connect`                   | Remove a no-connect flag (X marker) from the schematic — the inverse of add_no_connect.                                                              | `schematic`             |
 | `connect_to_net`                      | Connect component pin to named net                                                                                                                   | Essential + `schematic` |
 | `get_net_connections`                 | Get all connections for a net                                                                                                                        | `schematic`             |
 | `get_wire_connections`                | Get all connections at a wire endpoint                                                                                                               | `schematic`             |
@@ -547,7 +548,7 @@ _Source: `src/tools/toolboxes.ts`_
 | `routing.ts`             | Routing                                | 19      |
 | `design-rules.ts`        | Design Rules and DRC                   | 9       |
 | `export.ts`              | Export and Fabrication Output          | 27      |
-| `schematic.ts`           | Schematic                              | 50      |
+| `schematic.ts`           | Schematic                              | 51      |
 | `schematic-batch.ts`     | Schematic Batch Operations             | 9       |
 | `schematic-hierarchy.ts` | Hierarchical Sheets                    | 5       |
 | `variants.ts`            | Assembly Variants                      | 5       |
@@ -568,11 +569,11 @@ _Source: `src/tools/toolboxes.ts`_
 | `digikey-api.ts`         | digikey-api.ts                         | 3       |
 | `gui-driver.ts`          | gui-driver.ts                          | 12      |
 | `toolboxes.ts`           | toolboxes.ts                           | 3       |
-| **Total**                |                                        | **263** |
+| **Total**                |                                        | **264** |
 
 ## Summary by discovery category
 
-These are the categories `search_tools` searches. They cover 263 of the 263 registered tools.
+These are the categories `search_tools` searches. They cover 264 of the 264 registered tools.
 
 | Category                   | Tools indexed |
 | -------------------------- | ------------- |
@@ -580,7 +581,7 @@ These are the categories `search_tools` searches. They cover 263 of the 263 regi
 | `component`                | 23            |
 | `export`                   | 27            |
 | `drc`                      | 10            |
-| `schematic`                | 39            |
+| `schematic`                | 40            |
 | `library`                  | 9             |
 | `symbol_library`           | 17            |
 | `symbol_pins`              | 3             |
@@ -597,6 +598,6 @@ These are the categories `search_tools` searches. They cover 263 of the 263 regi
 | `parts-registry`           | 3             |
 | `digikey`                  | 3             |
 | `gui-driver`               | 12            |
-| **Indexed total**          | **263**       |
+| **Indexed total**          | **264**       |
 | Registered but not indexed | 0             |
-| **Registered total**       | **263**       |
+| **Registered total**       | **264**       |

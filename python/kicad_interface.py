@@ -751,6 +751,7 @@ class KiCADInterface(SchematicHandlersMixin):
             "add_schematic_wire": self._handle_add_schematic_wire,
             "add_schematic_net_label": self._handle_add_schematic_net_label,
             "add_no_connect": self._handle_add_no_connect,
+            "delete_no_connect": self._handle_delete_no_connect,
             "connect_to_net": self._handle_connect_to_net,
             "connect_passthrough": self._handle_connect_passthrough,
             "get_schematic_pin_locations": self._handle_get_schematic_pin_locations,
@@ -1701,6 +1702,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "delete_schematic_component",
         "delete_schematic_net_label",
         "delete_schematic_wire",
+        "delete_no_connect",
         "edit_schematic_component",
         "enrich_datasheets",
         "import_eagle_project",
@@ -3450,6 +3452,74 @@ class KiCADInterface(SchematicHandlersMixin):
             import traceback
 
             logger.error(f"Error adding no-connect: {e}")
+            return {
+                "success": False,
+                "message": str(e),
+                "errorDetails": traceback.format_exc(),
+            }
+
+    def _handle_delete_no_connect(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Remove a no-connect flag (X marker) from the schematic.
+
+        The inverse of add_no_connect: identifies the flag the same way
+        (position, or componentRef + pinNumber snapped to the pin's exact
+        world position), so a no-connect placed on a pin that is later
+        wired or deleted can actually be taken back off.
+        """
+        logger.info("Deleting no-connect flag from schematic")
+        try:
+            from pathlib import Path
+
+            from commands.pin_locator import PinLocator
+            from commands.wire_manager import WireManager
+
+            schematic_path = params.get("schematicPath")
+            position = params.get("position")
+            component_ref = params.get("componentRef")
+            pin_number = params.get("pinNumber")
+
+            if not schematic_path:
+                return {"success": False, "message": "schematicPath is required"}
+
+            snapped_to_pin = None
+            if component_ref and pin_number is not None:
+                locator = PinLocator()
+                pin_loc = locator.get_pin_location(
+                    Path(schematic_path), component_ref, str(pin_number)
+                )
+                if pin_loc is None:
+                    return {
+                        "success": False,
+                        "message": f"Could not locate pin {pin_number} on {component_ref}",
+                    }
+                position = pin_loc
+                snapped_to_pin = {"component": component_ref, "pin": str(pin_number)}
+            elif position is None:
+                return {
+                    "success": False,
+                    "message": "Provide either position [x, y] or componentRef + pinNumber",
+                }
+
+            success = WireManager.delete_no_connect(Path(schematic_path), position)
+            if success:
+                result = {
+                    "success": True,
+                    "message": f"Deleted no-connect flag at {position}",
+                    "actual_position": position,
+                }
+                if snapped_to_pin:
+                    result["snapped_to_pin"] = snapped_to_pin
+                return result
+            else:
+                return {
+                    "success": False,
+                    "message": f"No no-connect flag found at {position}",
+                }
+
+        except Exception as e:
+            import traceback
+
+            logger.error(f"Error deleting no-connect: {e}")
             return {
                 "success": False,
                 "message": str(e),

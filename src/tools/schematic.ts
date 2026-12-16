@@ -150,11 +150,17 @@ export function registerSchematicTools(server: McpServer, callKicadScript: Funct
 This removes the symbol instance (the placed component) from the schematic.
 It does NOT remove the symbol definition from lib_symbols.
 
-With deleteAttachedLabels, net labels sitting exactly on the deleted
-component's pin positions are removed too — unless a label is still attached
-to a wire or another component's pin. Recommended when permanently removing
-a wired part, since orphaned labels otherwise produce label_dangling ERC
-errors. Default false for backward compatibility (delete-then-re-add
+With deleteAttachedLabels, everything the deleted pins leave behind is
+cleaned up too: net labels sitting exactly on the deleted component's pin
+positions, no-connect flags on those pins, and wire stubs that run from a
+deleted pin to a dead end (together with any label/no-connect sitting at
+that dead end) — e.g. connect_passthrough's off-pin labels and their stub
+wires. A label or wire is only removed when nothing else still depends on
+it: a label still coincident with a remaining pin or a live wire, or a wire
+whose far end still reaches a remaining pin or the rest of the net, is left
+alone. Recommended when permanently removing a wired part, since orphaned
+labels/flags/stubs otherwise produce label_dangling and unconnected-pin ERC
+errors forever. Default false for backward compatibility (delete-then-re-add
 workflows rely on labels surviving).
 
 Note: This tool operates on schematic files (.kicad_sch).
@@ -188,10 +194,18 @@ To remove a footprint from a PCB, use delete_component instead.`,
     }) => {
       const result = await callKicadScript("delete_schematic_component", args);
       if (result.success) {
+        const cleanupParts: string[] = [];
+        if (Array.isArray(result.deleted_labels) && result.deleted_labels.length > 0) {
+          cleanupParts.push(`${result.deleted_labels.length} attached label(s)`);
+        }
+        if (Array.isArray(result.deleted_no_connects) && result.deleted_no_connects.length > 0) {
+          cleanupParts.push(`${result.deleted_no_connects.length} no-connect flag(s)`);
+        }
+        if (Array.isArray(result.deleted_wires) && result.deleted_wires.length > 0) {
+          cleanupParts.push(`${result.deleted_wires.length} dangling wire stub(s)`);
+        }
         const labelNote =
-          Array.isArray(result.deleted_labels) && result.deleted_labels.length > 0
-            ? ` (also removed ${result.deleted_labels.length} attached label(s))`
-            : "";
+          cleanupParts.length > 0 ? ` (also removed ${cleanupParts.join(", ")})` : "";
         return {
           content: [
             {
@@ -733,6 +747,55 @@ edit_schematic_component and set its value to an empty string.`,
           isError: true,
         };
       }
+    },
+  );
+
+  // Remove no-connect flag (the inverse of add_no_connect)
+  server.tool(
+    "delete_no_connect",
+    "Remove a no-connect flag (X marker) from the schematic — the inverse of add_no_connect. " +
+      "Identify it the same way add_no_connect places it: PREFERRED componentRef + pinNumber to " +
+      "snap to the exact pin endpoint, or position [x, y] in mm matching the flag exactly. " +
+      "There is normally one no-connect per pin, so no disambiguation is needed. " +
+      "Use this before deleting a component or wiring a previously-unused pin, or the flag " +
+      "becomes a permanent 'Unconnected no connection flag' ERC warning.",
+    {
+      schematicPath: z.string().describe("Path to the schematic file"),
+      position: z
+        .array(z.number())
+        .length(2)
+        .optional()
+        .describe("Position [x, y] in mm. Required when componentRef/pinNumber are not given."),
+      componentRef: z
+        .string()
+        .optional()
+        .describe("Component reference to snap to (e.g. U1, R1). Use with pinNumber."),
+      pinNumber: z
+        .union([z.string(), z.number()])
+        .optional()
+        .describe("Pin number or name on componentRef (e.g. '1', 'GND'). Use with componentRef."),
+    },
+    async (args: {
+      schematicPath: string;
+      position?: number[];
+      componentRef?: string;
+      pinNumber?: string | number;
+    }) => {
+      const result = await callKicadScript("delete_no_connect", args);
+      if (result.success) {
+        return {
+          content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+        };
+      }
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Failed to delete no-connect: ${result.message || "Unknown error"}`,
+          },
+        ],
+        isError: true,
+      };
     },
   );
 

@@ -375,3 +375,99 @@ class TestDeleteAttachedLabels:
         )
         assert result["success"] is False
         assert "not found" in result["message"]
+
+
+# ---------------------------------------------------------------------------
+# deleteAttachedLabels — no-connect flags and dangling wire stubs (#passthrough)
+# ---------------------------------------------------------------------------
+
+
+def _no_connect_block(x: float, y: float) -> str:
+    return f'  (no_connect (at {x} {y}) (uuid "88888888-8888-8888-8888-888888888888"))\n'
+
+
+@pytest.mark.unit
+class TestDeleteAttachedNoConnectsAndStubs:
+    """R1 (Device:R at 50,50) has pins at (50, 46.19) and (50, 53.81)."""
+
+    PIN_TOP = (50.0, 46.19)
+    PIN_BOT = (50.0, 53.81)
+
+    def _get_handler(self) -> Any:
+        from kicad_interface import KiCADInterface
+
+        iface = KiCADInterface.__new__(KiCADInterface)
+        return iface._handle_delete_schematic_component
+
+    def test_no_connect_on_deleted_pin_is_removed(self, tmp_path: Any) -> None:
+        extra = PLACED_RESISTOR_INLINE + _no_connect_block(*self.PIN_TOP)
+        sch = _make_test_schematic(tmp_path, extra)
+        result = self._get_handler()(
+            {"schematicPath": str(sch), "reference": "R1", "deleteAttachedLabels": True}
+        )
+        assert result["success"] is True
+        assert result["deleted_no_connect_count"] == 1
+        assert "no_connect" not in sch.read_text(encoding="utf-8")
+
+    def test_no_connect_survives_when_flag_off(self, tmp_path: Any) -> None:
+        extra = PLACED_RESISTOR_INLINE + _no_connect_block(*self.PIN_TOP)
+        sch = _make_test_schematic(tmp_path, extra)
+        result = self._get_handler()({"schematicPath": str(sch), "reference": "R1"})
+        assert result["success"] is True
+        assert "no_connect" in sch.read_text(encoding="utf-8")
+
+    def test_passthrough_style_stub_and_off_pin_label_removed(self, tmp_path: Any) -> None:
+        """connect_passthrough's shape: a stub wire runs from the pin to a
+        point *off* the pin where the label actually sits, so the label is
+        never matched by the on-pin label cleanup alone."""
+        far = (70.0, self.PIN_TOP[1])
+        extra = (
+            PLACED_RESISTOR_INLINE
+            + _wire_block(self.PIN_TOP[0], self.PIN_TOP[1], far[0], far[1])
+            + _label_block("PASS_NET", far[0], far[1])
+        )
+        sch = _make_test_schematic(tmp_path, extra)
+        result = self._get_handler()(
+            {"schematicPath": str(sch), "reference": "R1", "deleteAttachedLabels": True}
+        )
+        assert result["success"] is True
+        assert result["deleted_wire_count"] == 1
+        assert result["deleted_wires"][0]["start"] == {"x": self.PIN_TOP[0], "y": self.PIN_TOP[1]}
+        assert result["deleted_label_count"] == 1
+        assert result["deleted_labels"][0]["text"] == "PASS_NET"
+        content = sch.read_text(encoding="utf-8")
+        assert "PASS_NET" not in content
+        assert "(wire" not in content
+
+    def test_in_line_series_stub_is_kept_when_far_end_is_live(self, tmp_path: Any) -> None:
+        """A part wired in series (fuse, series resistor) leaves a stub on
+        each side whose far end still reaches another component's pin — that
+        wire must never be deleted; the caller bridges it separately."""
+        # R9 top pin lands exactly where R1's bottom-pin stub wire ends.
+        far = (self.PIN_BOT[0], self.PIN_BOT[1] + 10)
+        extra = (
+            PLACED_RESISTOR_INLINE
+            + _placed_resistor("R9", far[0], far[1] + 3.81)
+            + _wire_block(self.PIN_BOT[0], self.PIN_BOT[1], far[0], far[1])
+        )
+        sch = _make_test_schematic(tmp_path, extra)
+        result = self._get_handler()(
+            {"schematicPath": str(sch), "reference": "R1", "deleteAttachedLabels": True}
+        )
+        assert result["success"] is True
+        assert result["deleted_wire_count"] == 0
+        assert "(wire" in sch.read_text(encoding="utf-8")
+
+    def test_stub_default_off_keeps_everything(self, tmp_path: Any) -> None:
+        far = (70.0, self.PIN_TOP[1])
+        extra = (
+            PLACED_RESISTOR_INLINE
+            + _wire_block(self.PIN_TOP[0], self.PIN_TOP[1], far[0], far[1])
+            + _label_block("PASS_NET", far[0], far[1])
+        )
+        sch = _make_test_schematic(tmp_path, extra)
+        result = self._get_handler()({"schematicPath": str(sch), "reference": "R1"})
+        assert result["success"] is True
+        content = sch.read_text(encoding="utf-8")
+        assert "PASS_NET" in content
+        assert "(wire" in content

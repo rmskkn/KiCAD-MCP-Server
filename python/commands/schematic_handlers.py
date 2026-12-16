@@ -527,6 +527,10 @@ class SchematicHandlersMixin:
                 if label_cleanup_warning is not None:
                     result["deleted_labels"] = []
                     result["deleted_label_count"] = 0
+                    result["deleted_no_connects"] = []
+                    result["deleted_no_connect_count"] = 0
+                    result["deleted_wires"] = []
+                    result["deleted_wire_count"] = 0
                     result["labelCleanupWarning"] = label_cleanup_warning
                 else:
                     result.update(self._delete_dangling_labels_at(sch_file, target_pin_positions))
@@ -594,30 +598,135 @@ class SchematicHandlersMixin:
         return WireManager._collect_pin_positions(mini_doc)
 
     @staticmethod
+    def _hierarchy_anchor_positions(sch_data: list) -> List[Tuple[float, float]]:
+        """World positions of every sheet pin and hierarchical label in sch_data.
+
+        These are valid termini for a wire that crosses the schematic
+        hierarchy (a parent sheet pin, or the matching hierarchical_label on
+        the sub-sheet side), so dangling-stub cleanup must never treat one of
+        them as a dead end and delete the wire leading to it.
+        """
+        sheet_sym = sexpdata.Symbol("sheet")
+        pin_sym = sexpdata.Symbol("pin")
+        hlabel_sym = sexpdata.Symbol("hierarchical_label")
+        at_sym = sexpdata.Symbol("at")
+
+        def _at_of(item: list) -> Optional[Tuple[float, float]]:
+            entry = next(
+                (p for p in item[1:] if isinstance(p, list) and len(p) >= 3 and p[0] == at_sym),
+                None,
+            )
+            return (float(entry[1]), float(entry[2])) if entry is not None else None
+
+        positions: List[Tuple[float, float]] = []
+        for item in sch_data:
+            if not (isinstance(item, list) and item):
+                continue
+            if item[0] == hlabel_sym:
+                at = _at_of(item)
+                if at is not None:
+                    positions.append(at)
+            elif item[0] == sheet_sym:
+                for child in item[1:]:
+                    if isinstance(child, list) and child and child[0] == pin_sym:
+                        at = _at_of(child)
+                        if at is not None:
+                            positions.append(at)
+        return positions
+
+    @staticmethod
     def _delete_dangling_labels_at(
         sch_file: Path,
         target_positions: List[Tuple[float, float]],
         tolerance: float = 0.5,
     ) -> Dict[str, Any]:
-        """Delete net labels left dangling at a removed symbol's pin positions.
+        """Clean up everything a just-removed pin or sheet-pin left behind.
 
-        Re-reads ``sch_file`` (the symbol is already gone) and removes every
-        label/global_label/hierarchical_label whose anchor lies within
-        ``tolerance`` mm of one of ``target_positions`` — unless the label is
-        still attached to something else: coincident with a remaining
-        component pin, coincident with a wire endpoint, or lying strictly on
-        a wire segment. Never raises; cleanup failure is reported via
-        ``labelCleanupWarning``.
+        Re-reads ``sch_file`` (the symbol/sheet is already gone) and removes:
+
+        - any no-connect flag sitting exactly on one of ``target_positions``
+          — it flagged a pin that no longer exists, so it can never be
+          satisfied and would otherwise linger as a permanent "Unconnected
+          no connection flag" ERC warning forever (there is still no
+          dedicated per-flag cleanup once the owning pin is gone any other
+          way);
+        - any net/global/hierarchical label whose anchor lies within
+          ``tolerance`` mm of one of ``target_positions`` — unless the label
+          is still attached to something else: coincident with a remaining
+          component pin, a wire endpoint, or lying strictly on a wire
+          segment;
+        - a wire stub that ran from the removed pin to a dead end (nothing
+          else there: no remaining pin, no hierarchy anchor, no other wire),
+          together with any label or no-connect sitting at that dead end —
+          this is connect_passthrough's off-pin label-and-stub pattern.
+          Walked iteratively, so a multi-segment stub (e.g. an L-routed
+          passthrough lead) clears in one call.
+
+        Conservative by construction: a wire is only removed when its far
+        end reaches nothing else at all. A wire wired in series between two
+        surviving components (a fuse, a series resistor) always keeps a live
+        pin or another wire at its far end, so both of its stub halves are
+        left in place for the caller to bridge, exactly as before this
+        cleanup existed.
+
+        Never raises; cleanup failure is reported via ``labelCleanupWarning``.
         """
+        empty_result: Dict[str, Any] = {
+            "deleted_labels": [],
+            "deleted_label_count": 0,
+            "deleted_no_connects": [],
+            "deleted_no_connect_count": 0,
+            "deleted_wires": [],
+            "deleted_wire_count": 0,
+        }
         try:
             if not target_positions:
-                return {"deleted_labels": [], "deleted_label_count": 0}
+                return dict(empty_result)
 
             with open(sch_file, "r", encoding="utf-8") as f:
                 sch_content = f.read()
             sch_data = sexpdata.loads(sch_content)
 
+            label_types = {
+                sexpdata.Symbol("label"),
+                sexpdata.Symbol("global_label"),
+                sexpdata.Symbol("hierarchical_label"),
+            }
+            no_connect_sym = sexpdata.Symbol("no_connect")
+            at_sym = sexpdata.Symbol("at")
+
+            def _at_of(item: list) -> Optional[Tuple[float, float]]:
+                entry = next(
+                    (p for p in item[1:] if isinstance(p, list) and len(p) >= 3 and p[0] == at_sym),
+                    None,
+                )
+                return (float(entry[1]), float(entry[2])) if entry is not None else None
+
+            def _near(x: float, y: float, points: List[Tuple[float, float]]) -> bool:
+                return any(
+                    abs(x - px) <= tolerance and abs(y - py) <= tolerance for px, py in points
+                )
+
+            def _pt_eq(a: Tuple[float, float], b: Tuple[float, float]) -> bool:
+                return abs(a[0] - b[0]) <= tolerance and abs(a[1] - b[1]) <= tolerance
+
             remaining_pins = WireManager._collect_pin_positions(sch_data)
+            hier_anchors = SchematicHandlersMixin._hierarchy_anchor_positions(sch_data)
+
+            doomed_indices: set = set()
+
+            # --- 1. no-connect flags sitting exactly on a dead pin -----------
+            deleted_no_connects: List[Dict[str, Any]] = []
+            for i, item in enumerate(sch_data):
+                if not (isinstance(item, list) and item and item[0] == no_connect_sym):
+                    continue
+                at = _at_of(item)
+                if at is None or not _near(at[0], at[1], target_positions):
+                    continue
+                doomed_indices.add(i)
+                deleted_no_connects.append({"position": {"x": at[0], "y": at[1]}})
+
+            # --- 2. labels on a dead pin, kept only if still live elsewhere ---
             wire_endpoints = WireManager._collect_wire_endpoints(sch_data)
             wire_segments = [
                 parsed
@@ -625,34 +734,16 @@ class SchematicHandlersMixin:
                 if parsed is not None
             ]
 
-            def _near(x: float, y: float, points: List[Tuple[float, float]]) -> bool:
-                return any(
-                    abs(x - px) <= tolerance and abs(y - py) <= tolerance for px, py in points
-                )
-
-            label_types = {
-                sexpdata.Symbol("label"),
-                sexpdata.Symbol("global_label"),
-                sexpdata.Symbol("hierarchical_label"),
-            }
-            at_sym = sexpdata.Symbol("at")
-
-            deleted: List[Dict[str, Any]] = []
-            doomed_indices: List[int] = []
+            deleted_labels: List[Dict[str, Any]] = []
             for i, item in enumerate(sch_data):
+                if i in doomed_indices:
+                    continue
                 if not (isinstance(item, list) and item and item[0] in label_types):
                     continue
-                at_entry = next(
-                    (p for p in item[1:] if isinstance(p, list) and len(p) >= 3 and p[0] == at_sym),
-                    None,
-                )
-                if at_entry is None:
+                at = _at_of(item)
+                if at is None or not _near(at[0], at[1], target_positions):
                     continue
-                x, y = float(at_entry[1]), float(at_entry[2])
-                if not _near(x, y, target_positions):
-                    continue
-                # Attachment guards: keep the label if it still serves live
-                # connectivity.
+                x, y = at
                 if _near(x, y, remaining_pins):
                     continue
                 if _near(x, y, wire_endpoints):
@@ -662,8 +753,8 @@ class SchematicHandlersMixin:
                     for (x1, y1), (x2, y2), _w, _t in wire_segments
                 ):
                     continue
-                doomed_indices.append(i)
-                deleted.append(
+                doomed_indices.add(i)
+                deleted_labels.append(
                     {
                         "text": str(item[1]) if len(item) > 1 else "",
                         "type": str(item[0]),
@@ -671,24 +762,103 @@ class SchematicHandlersMixin:
                     }
                 )
 
+            # --- 3. wire stubs hanging off a dead pin, walked to their dead end --
+            wire_entries: List[Tuple[int, Tuple[float, float], Tuple[float, float]]] = []
+            for i, item in enumerate(sch_data):
+                if i in doomed_indices:
+                    continue
+                parsed = WireManager._parse_wire(item)
+                if parsed is not None:
+                    (x1, y1), (x2, y2), _w, _t = parsed
+                    wire_entries.append((i, (x1, y1), (x2, y2)))
+
+            def _wires_at(point: Tuple[float, float]) -> List[Tuple[int, Any, Any]]:
+                return [
+                    e
+                    for e in wire_entries
+                    if e[0] not in doomed_indices and (_pt_eq(e[1], point) or _pt_eq(e[2], point))
+                ]
+
+            def _anchored(point: Tuple[float, float]) -> bool:
+                return _near(point[0], point[1], remaining_pins) or _near(
+                    point[0], point[1], hier_anchors
+                )
+
+            deleted_wires: List[Dict[str, Any]] = []
+            frontier: List[Tuple[float, float]] = list(target_positions)
+            visited: List[Tuple[float, float]] = []
+            while frontier:
+                d = frontier.pop()
+                if any(_pt_eq(d, v) for v in visited):
+                    continue
+                visited.append(d)
+                candidates = _wires_at(d)
+                if len(candidates) != 1:
+                    # Nothing there, or more than one wire (a real junction
+                    # some other live net still uses) — leave it alone.
+                    continue
+                idx, a, b = candidates[0]
+                far = b if _pt_eq(a, d) else a
+                other_wires_at_far = [e for e in _wires_at(far) if e[0] != idx]
+                if _anchored(far) or other_wires_at_far:
+                    # Far end still serves live connectivity (a remaining
+                    # pin, a hierarchy anchor, or the rest of the net) —
+                    # keep this wire for the caller to bridge if desired.
+                    continue
+                doomed_indices.add(idx)
+                deleted_wires.append(
+                    {"start": {"x": a[0], "y": a[1]}, "end": {"x": b[0], "y": b[1]}}
+                )
+                # Anything sitting at the now-dead far end is orphaned too.
+                for i, item in enumerate(sch_data):
+                    if i in doomed_indices:
+                        continue
+                    if isinstance(item, list) and item and item[0] == no_connect_sym:
+                        at = _at_of(item)
+                        if at is not None and _pt_eq(at, far):
+                            doomed_indices.add(i)
+                            deleted_no_connects.append({"position": {"x": at[0], "y": at[1]}})
+                        continue
+                    if isinstance(item, list) and item and item[0] in label_types:
+                        at = _at_of(item)
+                        if at is not None and _pt_eq(at, far):
+                            doomed_indices.add(i)
+                            deleted_labels.append(
+                                {
+                                    "text": str(item[1]) if len(item) > 1 else "",
+                                    "type": str(item[0]),
+                                    "position": {"x": far[0], "y": far[1]},
+                                }
+                            )
+                frontier.append(far)
+
             if doomed_indices:
-                for i in reversed(doomed_indices):
+                for i in sorted(doomed_indices, reverse=True):
                     del sch_data[i]
+                if deleted_wires:
+                    WireManager.sync_junctions(sch_data)
                 with open(sch_file, "w", encoding="utf-8", newline="") as f:
                     f.write(kicad_dumps(sch_data))
                 logger.info(
-                    "Deleted %d dangling label(s) at removed pin positions",
-                    len(deleted),
+                    "Cleanup after pin removal: %d label(s), %d no-connect(s), %d wire stub(s)",
+                    len(deleted_labels),
+                    len(deleted_no_connects),
+                    len(deleted_wires),
                 )
 
-            return {"deleted_labels": deleted, "deleted_label_count": len(deleted)}
-        except Exception as e:
-            logger.warning(f"Label cleanup after component delete failed: {e}")
             return {
-                "deleted_labels": [],
-                "deleted_label_count": 0,
-                "labelCleanupWarning": str(e),
+                "deleted_labels": deleted_labels,
+                "deleted_label_count": len(deleted_labels),
+                "deleted_no_connects": deleted_no_connects,
+                "deleted_no_connect_count": len(deleted_no_connects),
+                "deleted_wires": deleted_wires,
+                "deleted_wire_count": len(deleted_wires),
             }
+        except Exception as e:
+            logger.warning(f"Cleanup after pin removal failed: {e}")
+            result = dict(empty_result)
+            result["labelCleanupWarning"] = str(e)
+            return result
 
     @staticmethod
     def _escape_sexpr_string(value: str) -> str:

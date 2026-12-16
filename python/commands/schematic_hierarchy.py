@@ -15,7 +15,7 @@ import logging
 import re
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 from utils.sexpr_format import (
     QUOTED_VALUE,
@@ -183,12 +183,21 @@ class SchematicHierarchyCommands:
         nested (instances ...), plus any (path .../<uuid>) entry older MCP
         builds put in (sheet_instances). The reverse of add_hierarchical_sheet.
         Does NOT delete the sub-sheet file on disk.
+
+        With deleteAttachedLabels, the sheet's own pins (captured from the
+        block before it is removed) are cleaned up on the parent side too:
+        no-connect flags, net labels sitting exactly on a pin, and dangling
+        wire stubs reaching from a pin to a dead end — the same cleanup
+        delete_schematic_component runs for a deleted symbol's pins, via
+        ``self.iface._delete_dangling_labels_at``. Default false for
+        backward compatibility.
         """
         logger.info("Removing hierarchical sheet")
         try:
             schematic_path = params.get("schematicPath")
             sheet_name = params.get("sheetName")
             subsheet_path = params.get("subsheetPath")
+            delete_attached_labels = bool(params.get("deleteAttachedLabels", False))
 
             if not schematic_path:
                 return {"success": False, "message": "schematicPath is required"}
@@ -237,6 +246,18 @@ class SchematicHierarchyCommands:
             uuid_match = re.search(r'\(uuid\s+"?([0-9a-fA-F-]+)"?\)', block)
             sheet_uuid = uuid_match.group(1) if uuid_match else None
 
+            # Capture every sheet pin's world position BEFORE the block is
+            # removed, so the optional cleanup below knows what to clean up.
+            pin_positions: List[Tuple[float, float]] = []
+            if delete_attached_labels:
+                for pin_match in re.finditer(
+                    r'\(pin\s+"[^"]*"\s+\S+\s*\(at\s+([\-0-9.eE]+)\s+([\-0-9.eE]+)', block
+                ):
+                    try:
+                        pin_positions.append((float(pin_match.group(1)), float(pin_match.group(2))))
+                    except ValueError:
+                        continue
+
             # Drop the (sheet ...) block plus the blank line it leaves behind.
             new_content = content[:start] + content[end:]
             new_content = re.sub(r"\n[ \t]*\n[ \t]*\n", "\n\n", new_content)
@@ -254,13 +275,18 @@ class SchematicHierarchyCommands:
 
             parent_file.write_bytes(new_content.encode("utf-8"))
 
-            return {
+            result: Dict[str, Any] = {
                 "success": True,
                 "removed_sheet": sheet_name or target_base,
                 "sheet_uuid": sheet_uuid,
                 "removed_instance_path": removed_instance,
                 "message": (f"Removed sheet '{sheet_name or target_base}' from {parent_file.name}"),
             }
+
+            if delete_attached_labels:
+                result.update(self.iface._delete_dangling_labels_at(parent_file, pin_positions))
+
+            return result
 
         except Exception as e:
             logger.error(f"Error removing hierarchical sheet: {e}")
