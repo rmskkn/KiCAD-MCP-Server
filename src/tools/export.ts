@@ -875,9 +875,11 @@ export function registerExportTools(server: McpServer, callKicadScript: CommandF
   // ------------------------------------------------------
   server.tool(
     "export_gerber_single",
-    "Plot the given layers to a SINGLE Gerber file via kicad-cli (`pcb export gerbers`). Singular sibling of export_gerbers. Exposes the full single-file Plot option set (X2, netlist attributes, DNP fab-layer modes, soldermask subtraction, aperture macros, drill-file origin, precision, Protel extension). Reads the last SAVED state of the .kicad_pcb.",
+    "Plot the given layer(s) to a SINGLE Gerber file via kicad-cli (`pcb export gerbers`). kicad-cli writes one file per layer plus a .gbrjob job file; this tool plots into a throwaway temp directory, requires exactly one resulting layer file, then moves it to outputPath (an existing directory or a path ending in a separator places the file there under kicad-cli's generated name; otherwise outputPath is the exact destination file). Fails clearly if kicad-cli produced zero or more than one layer file — pass a single layer, or use export_gerbers for multiple layers. Exposes the full single-file Plot option set (X2, netlist attributes, DNP fab-layer modes, soldermask subtraction, aperture macros, drill-file origin, precision, Protel extension). Reads the last SAVED state of the .kicad_pcb.",
     {
-      outputPath: z.string().describe("Output Gerber file path"),
+      outputPath: z
+        .string()
+        .describe("Output Gerber file path, or a directory to place the generated file in"),
       boardPath: z.string().optional().describe("Path to the .kicad_pcb (default: current board)"),
       layers: z
         .array(z.string())

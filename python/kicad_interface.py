@@ -4811,21 +4811,36 @@ class KiCADInterface(SchematicHandlersMixin):
             return {"success": False, "message": str(e)}
 
     def _handle_export_gerber_single(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Plot the given layers to a single Gerber file via kicad-cli
+        """Plot the given layer(s) to a single Gerber file via kicad-cli
         (`pcb export gerbers`).
 
-        Singular sibling of export_gerbers: emits ONE Gerber file containing the
-        selected layers. Exposes the full single-file Plot option set (X2,
-        netlist attributes, DNP fab-layer modes, soldermask subtraction, aperture
-        macros, drill-file origin, precision, Protel extension). Reads the saved
+        kicad-cli's `gerbers` subcommand always treats `--output` as a
+        directory and writes one file per plotted layer plus a `.gbrjob` job
+        file, even when only one layer is requested (checked against
+        `kicad-cli pcb export gerbers --help`: there is no single-file output
+        option). To actually deliver a single file, this handler plots into a
+        throwaway temp directory, requires that kicad-cli produced exactly
+        one non-job-file output, then moves that file to `outputPath` and
+        discards the temp directory (including the job file). If `outputPath`
+        is an existing directory or ends with a path separator, the file is
+        placed there under kicad-cli's generated name; otherwise `outputPath`
+        is used verbatim as the destination file path (parent dirs created as
+        needed). Fails clearly if kicad-cli produced zero or more than one
+        layer file (e.g. because multiple `layers` were requested) - pass a
+        single layer, or use export_gerbers for multiple layers.
+
+        Exposes the full single-file Plot option set (X2, netlist attributes,
+        DNP fab-layer modes, soldermask subtraction, aperture macros,
+        drill-file origin, precision, Protel extension). Reads the saved
         .kicad_pcb.
         """
         import subprocess
+        import tempfile
 
         logger.info("Exporting single Gerber via kicad-cli")
         try:
             board_path = params.get("boardPath") or self._current_board_path()
-            output_path = params.get("outputPath")
+            raw_output = params.get("outputPath")
 
             if not board_path:
                 return {
@@ -4834,84 +4849,77 @@ class KiCADInterface(SchematicHandlersMixin):
                 }
             if not Path(board_path).exists():
                 return {"success": False, "message": f"Board not found: {board_path}"}
-            if not output_path:
+            if not raw_output:
                 return {"success": False, "message": "outputPath is required"}
 
             kicad_cli = self._find_kicad_cli_static()
             if not kicad_cli:
                 return {"success": False, "message": kicad_cli_not_found_message()}
 
-            output_path = str(Path(output_path).expanduser().resolve())
-            parent = Path(output_path).parent
-            if parent:
-                Path(parent).mkdir(parents=True, exist_ok=True)
+            # Determine the destination mode before any Path() normalization
+            # strips a trailing separator off the raw string.
+            ends_with_sep = raw_output.endswith(("/", "\\"))
+            expanded_output = Path(raw_output).expanduser()
+            output_as_dir = ends_with_sep or expanded_output.is_dir()
 
-            # kicad-cli's subcommand is "gerbers" (plural); "gerber" is not a
-            # valid subcommand name and always exits 1 ("did you mean
-            # 'gerbers'").
-            cmd = [kicad_cli, "pcb", "export", "gerbers", "--output", output_path]
+            with tempfile.TemporaryDirectory(prefix="kicad_gerber_single_") as tmp_dir:
+                # kicad-cli's subcommand is "gerbers" (plural); "gerber" is not
+                # a valid subcommand name and always exits 1 ("did you mean
+                # 'gerbers'").
+                cmd = [kicad_cli, "pcb", "export", "gerbers", "--output", tmp_dir]
+                cmd = self._append_gerber_single_flags(cmd, params)
+                cmd.append(board_path)
 
-            layers = params.get("layers")
-            if layers:
-                cmd += ["--layers", ",".join(layers) if isinstance(layers, list) else str(layers)]
-            common_layers = params.get("commonLayers")
-            if common_layers:
-                cmd += [
-                    "--common-layers",
-                    (
-                        ",".join(common_layers)
-                        if isinstance(common_layers, list)
-                        else str(common_layers)
-                    ),
-                ]
+                logger.info(f"Running: {' '.join(cmd)}")
+                result = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=180,
+                    stdin=subprocess.DEVNULL,
+                    creationflags=windows_no_console_flags(),
+                )
 
-            if params.get("drawingSheet"):
-                cmd += ["--drawing-sheet", params["drawingSheet"]]
-            for kv in params.get("defineVar", []) or []:
-                cmd += ["--define-var", kv]
+                if result.returncode != 0:
+                    return {
+                        "success": False,
+                        "message": f"kicad-cli failed (exit {result.returncode}): "
+                        f"{result.stderr.strip()}",
+                    }
 
-            flag_map = {
-                "excludeRefdes": "--exclude-refdes",
-                "excludeValue": "--exclude-value",
-                "includeBorderTitle": "--include-border-title",
-                "sketchPadsOnFabLayers": "--sketch-pads-on-fab-layers",
-                "hideDnpFootprintsOnFabLayers": "--hide-DNP-footprints-on-fab-layers",
-                "sketchDnpFootprintsOnFabLayers": "--sketch-DNP-footprints-on-fab-layers",
-                "crossoutDnpFootprintsOnFabLayers": "--crossout-DNP-footprints-on-fab-layers",
-                "noX2": "--no-x2",
-                "noNetlist": "--no-netlist",
-                "subtractSoldermask": "--subtract-soldermask",
-                "disableApertureMacros": "--disable-aperture-macros",
-                "useDrillFileOrigin": "--use-drill-file-origin",
-                "noProtelExt": "--no-protel-ext",
-            }
-            for key, flag in flag_map.items():
-                if params.get(key):
-                    cmd.append(flag)
+                produced = sorted(
+                    p
+                    for p in Path(tmp_dir).iterdir()
+                    if p.is_file() and p.suffix.lower() != ".gbrjob"
+                )
+                if not produced:
+                    return {
+                        "success": False,
+                        "message": "kicad-cli produced no Gerber output file for the "
+                        "requested layer(s)",
+                    }
+                if len(produced) > 1:
+                    names = ", ".join(p.name for p in produced)
+                    return {
+                        "success": False,
+                        "message": (
+                            f"export_gerber_single requires exactly one output file but "
+                            f"kicad-cli produced {len(produced)}: {names}. Pass a single "
+                            "layer, or use export_gerbers for multiple layers."
+                        ),
+                    }
 
-            precision = params.get("precision")
-            if precision is not None:
-                cmd += ["--precision", str(precision)]
+                produced_file = produced[0]
+                if output_as_dir:
+                    dest_dir = expanded_output
+                    dest_dir.mkdir(parents=True, exist_ok=True)
+                    dest = dest_dir / produced_file.name
+                else:
+                    dest = expanded_output
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(produced_file), str(dest))
 
-            cmd.append(board_path)
-
-            logger.info(f"Running: {' '.join(cmd)}")
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=180,
-                stdin=subprocess.DEVNULL,
-                creationflags=windows_no_console_flags(),
-            )
-
-            if result.returncode != 0:
-                return {
-                    "success": False,
-                    "message": f"kicad-cli failed (exit {result.returncode}): "
-                    f"{result.stderr.strip()}",
-                }
-            return {"success": True, "outputPath": output_path}
+            return {"success": True, "outputPath": str(dest.resolve())}
 
         except FileNotFoundError:
             return {"success": False, "message": kicad_cli_not_found_message()}
@@ -4920,6 +4928,52 @@ class KiCADInterface(SchematicHandlersMixin):
         except Exception as e:
             logger.error(f"Error exporting single Gerber: {e}")
             return {"success": False, "message": str(e)}
+
+    def _append_gerber_single_flags(self, cmd: list, params: Dict[str, Any]) -> list:
+        """Append the shared export_gerber_single/export_gerbers option flags."""
+        layers = params.get("layers")
+        if layers:
+            cmd += ["--layers", ",".join(layers) if isinstance(layers, list) else str(layers)]
+        common_layers = params.get("commonLayers")
+        if common_layers:
+            cmd += [
+                "--common-layers",
+                (
+                    ",".join(common_layers)
+                    if isinstance(common_layers, list)
+                    else str(common_layers)
+                ),
+            ]
+
+        if params.get("drawingSheet"):
+            cmd += ["--drawing-sheet", params["drawingSheet"]]
+        for kv in params.get("defineVar", []) or []:
+            cmd += ["--define-var", kv]
+
+        flag_map = {
+            "excludeRefdes": "--exclude-refdes",
+            "excludeValue": "--exclude-value",
+            "includeBorderTitle": "--include-border-title",
+            "sketchPadsOnFabLayers": "--sketch-pads-on-fab-layers",
+            "hideDnpFootprintsOnFabLayers": "--hide-DNP-footprints-on-fab-layers",
+            "sketchDnpFootprintsOnFabLayers": "--sketch-DNP-footprints-on-fab-layers",
+            "crossoutDnpFootprintsOnFabLayers": "--crossout-DNP-footprints-on-fab-layers",
+            "noX2": "--no-x2",
+            "noNetlist": "--no-netlist",
+            "subtractSoldermask": "--subtract-soldermask",
+            "disableApertureMacros": "--disable-aperture-macros",
+            "useDrillFileOrigin": "--use-drill-file-origin",
+            "noProtelExt": "--no-protel-ext",
+        }
+        for key, flag in flag_map.items():
+            if params.get(key):
+                cmd.append(flag)
+
+        precision = params.get("precision")
+        if precision is not None:
+            cmd += ["--precision", str(precision)]
+
+        return cmd
 
     def _handle_export_3d_cli(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Export a 3D model of the PCB via kicad-cli (`pcb export <fmt>`).

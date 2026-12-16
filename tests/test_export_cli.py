@@ -34,7 +34,6 @@ PCB_HANDLERS = [
     ("pcb_pdf", {"outputPath": "/out/x.pdf"}),
     ("pcb_svg", {"outputPath": "/out/x.svg"}),
     ("pcb_dxf", {"outputPath": "/out/x.dxf"}),
-    ("gerber_single", {"outputPath": "/out/x.gbr", "layers": ["F.Cu"]}),
     ("3d_cli", {"outputPath": "/out/x.step", "format": "step"}),
 ]
 SCH_HANDLERS = [
@@ -242,3 +241,110 @@ class TestPlotDefaultLayers:
         _, run = _call(iface, "gerber_single", {"outputPath": "/out/x.gbr", "layers": ["F.Cu"]})
         cmd = run.call_args.args[0]
         assert cmd[:4] == ["kicad-cli", "pcb", "export", "gerbers"]
+
+
+# --- export_gerber_single writes exactly one Gerber file, as promised -----
+# `kicad-cli pcb export gerbers` treats --output as a directory and always
+# writes one file per layer plus a .gbrjob job file, even for one layer.
+# These tests run kicad-cli (mocked) against a real temp output directory so
+# the handler's own file-count validation and the final move/rename are
+# exercised for real, not through the generic Path-mocking harness above.
+
+
+def _iface_with_board(board_path):
+    iface = KiCADInterface.__new__(KiCADInterface)
+    iface.board = None
+    iface._find_kicad_cli_static = MagicMock(return_value="kicad-cli")
+    iface._current_board_path = MagicMock(return_value=str(board_path))
+    return iface
+
+
+class TestGerberSingleExactlyOneFile:
+    def test_single_layer_moves_the_one_file_to_a_file_path(self, tmp_path):
+        board = tmp_path / "board.kicad_pcb"
+        board.write_text("(kicad_pcb)")
+        iface = _iface_with_board(board)
+        dest = tmp_path / "out" / "single.gbr"
+
+        def fake_run(cmd, **kwargs):
+            out_dir = Path(cmd[cmd.index("--output") + 1])
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "board-F_Cu.gbr").write_text("G04 #@! TF.GenerationSoftware,KiCad*\n")
+            (out_dir / "board-job.gbrjob").write_text("{}")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with patch("subprocess.run", side_effect=fake_run) as run:
+            result = iface._handle_export_gerber_single(
+                {"outputPath": str(dest), "layers": ["F.Cu"]}
+            )
+
+        assert result["success"] is True, result
+        assert Path(result["outputPath"]) == dest.resolve()
+        assert dest.read_text().startswith("G04")
+        # the job file was discarded, not copied alongside the dest file
+        assert not (dest.parent / "board-job.gbrjob").exists()
+        tmp_dir_used = Path(run.call_args.args[0][run.call_args.args[0].index("--output") + 1])
+        assert not tmp_dir_used.exists()  # TemporaryDirectory cleaned up
+
+    def test_single_layer_to_directory_destination_keeps_kicad_filename(self, tmp_path):
+        board = tmp_path / "board.kicad_pcb"
+        board.write_text("(kicad_pcb)")
+        iface = _iface_with_board(board)
+        dest_dir = tmp_path / "gerbers"
+        dest_dir.mkdir()
+
+        def fake_run(cmd, **kwargs):
+            out_dir = Path(cmd[cmd.index("--output") + 1])
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "board-Edge_Cuts.gbr").write_text("G04 edge*\n")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with patch("subprocess.run", side_effect=fake_run):
+            result = iface._handle_export_gerber_single(
+                {"outputPath": str(dest_dir) + "/", "layers": ["Edge.Cuts"]}
+            )
+
+        assert result["success"] is True, result
+        produced = list(dest_dir.iterdir())
+        assert len(produced) == 1
+        assert produced[0].name == "board-Edge_Cuts.gbr"
+        assert Path(result["outputPath"]) == produced[0].resolve()
+
+    def test_zero_output_files_fails_clearly(self, tmp_path):
+        board = tmp_path / "board.kicad_pcb"
+        board.write_text("(kicad_pcb)")
+        iface = _iface_with_board(board)
+
+        def fake_run(cmd, **kwargs):
+            out_dir = Path(cmd[cmd.index("--output") + 1])
+            out_dir.mkdir(parents=True, exist_ok=True)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with patch("subprocess.run", side_effect=fake_run):
+            result = iface._handle_export_gerber_single(
+                {"outputPath": str(tmp_path / "x.gbr"), "layers": ["F.Cu"]}
+            )
+
+        assert result["success"] is False
+        assert "no" in result["message"].lower()
+
+    def test_multiple_output_files_fails_clearly(self, tmp_path):
+        board = tmp_path / "board.kicad_pcb"
+        board.write_text("(kicad_pcb)")
+        iface = _iface_with_board(board)
+
+        def fake_run(cmd, **kwargs):
+            out_dir = Path(cmd[cmd.index("--output") + 1])
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "board-F_Cu.gbr").write_text("G04*\n")
+            (out_dir / "board-B_Cu.gbr").write_text("G04*\n")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with patch("subprocess.run", side_effect=fake_run):
+            result = iface._handle_export_gerber_single(
+                {"outputPath": str(tmp_path / "x.gbr"), "layers": ["F.Cu", "B.Cu"]}
+            )
+
+        assert result["success"] is False
+        assert "2" in result["message"] or "multiple" in result["message"].lower()
+        assert "export_gerbers" in result["message"]
