@@ -2985,6 +2985,10 @@ class RoutingCommands:
 
         return {
             "success": True,
+            # Top-level flag the dispatcher's auto-save skip (kicad_interface.py)
+            # looks for; without it a preview call writes the (unchanged)
+            # board back to disk on every call.
+            "dryRun": dry_run,
             "placed": placed_meta,
             "summary": {
                 "gnd_net": gnd_net_name,

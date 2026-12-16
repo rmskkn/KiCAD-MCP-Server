@@ -247,6 +247,10 @@ class PlacementOptimizerCommands:
 
             return {
                 "success": True,
+                # Top-level flag the dispatcher's auto-save skip (kicad_interface.py)
+                # looks for; without it a preview call (apply:false) writes the
+                # unchanged board back to disk on every call.
+                "dryRun": not applied,
                 "proposals": proposals,
                 "applied": applied,
                 "score": {

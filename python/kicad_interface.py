@@ -1517,6 +1517,18 @@ class KiCADInterface(SchematicHandlersMixin):
         "connect_passthrough",
         "connect_to_net",
         "set_footprint_type",
+        # add_gnd_stitching_vias mutates the in-memory board (board.Add() per
+        # via) on dryRun:false but had no save of its own; identical to #222.
+        "add_gnd_stitching_vias",
+        # These mutate self.board the same way (SetPosition/SetOrientation/
+        # board.Add) and were missing from this set for the same reason.
+        "suggest_placement",
+        "align_components",
+        "duplicate_component",
+        "place_component_array",
+        "copy_routing_pattern",
+        "route_differential_pair",
+        "set_design_rules",
     }
 
     # Board edits with no IPC route: they change the server's SWIG copy of the
