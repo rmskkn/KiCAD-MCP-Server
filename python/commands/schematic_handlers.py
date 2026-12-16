@@ -300,6 +300,36 @@ class SchematicHandlersMixin:
 
             if not schematic_path:
                 return {"success": False, "message": "Schematic path is required"}
+
+            # The JSON-RPC schema (python/schemas/tool_schemas.py) documents a
+            # flat call shape (schematicPath, symbol, reference, value, x, y)
+            # matching the TS tool's own public parameters and the
+            # batch_add_components item shape ("Library:SymbolName"). The TS
+            # tool itself already splits `symbol` into component.library/type
+            # before calling Python, but a direct JSON-RPC caller using the
+            # documented flat shape has no `component` to read. Accept `symbol`
+            # (and its flat siblings) as an alias so both shapes work.
+            symbol = params.get("symbol")
+            if symbol:
+                if ":" not in symbol:
+                    return {
+                        "success": False,
+                        "message": "symbol must be 'Library:SymbolName' (e.g. 'Device:R')",
+                    }
+                flat_library, flat_type = symbol.split(":", 1)
+                component = {
+                    "library": flat_library,
+                    "type": flat_type,
+                    "reference": params.get("reference", component.get("reference")),
+                    "value": params.get("value", component.get("value")),
+                    "footprint": params.get("footprint", component.get("footprint", "")),
+                    "x": params.get("x", component.get("x", 0)),
+                    "y": params.get("y", component.get("y", 0)),
+                    "unit": params.get("unit", component.get("unit", 1)),
+                    "angle": params.get("angle", component.get("angle", 0)),
+                    "mirrorY": params.get("mirrorY", component.get("mirrorY", False)),
+                }
+
             if not component:
                 return {"success": False, "message": "Component definition is required"}
 

@@ -10,21 +10,29 @@ export function registerLibraryTools(server: McpServer, callKicadScript: Functio
   // List available footprint libraries
   server.tool(
     "list_libraries",
-    "List all available KiCAD footprint libraries",
+    "List all available KiCAD footprint libraries. search_paths adds extra directories to " +
+      "scan for '*.pretty' footprint library folders not registered in any fp-lib-table; " +
+      "they are merged into the result and also listed separately with their source path.",
     {
       search_paths: z
         .array(z.string())
         .optional()
-        .describe("Optional additional search paths for libraries"),
+        .describe(
+          "Optional extra directories to scan for '*.pretty' footprint library folders, " +
+            "in addition to the configured fp-lib-table entries.",
+        ),
     },
     async (args: { search_paths?: string[] }) => {
       const result = await callKicadScript("list_libraries", args);
       if (result.success && result.libraries) {
+        const extra = result.search_path_libraries?.length
+          ? `\n\nFrom search_paths:\n${result.search_path_libraries.map((l: { name: string; path: string }) => `${l.name} (${l.path})`).join("\n")}`
+          : "";
         return {
           content: [
             {
               type: "text",
-              text: `Found ${result.libraries.length} footprint libraries:\n${result.libraries.join("\n")}`,
+              text: `Found ${result.libraries.length} footprint libraries:\n${result.libraries.join("\n")}${extra}`,
             },
           ],
         };

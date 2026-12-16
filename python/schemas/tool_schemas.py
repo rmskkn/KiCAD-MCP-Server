@@ -2146,8 +2146,27 @@ LIBRARY_TOOLS = [
     {
         "name": "list_libraries",
         "title": "List Footprint Libraries",
-        "description": "Lists all available footprint libraries accessible to KiCAD.",
-        "inputSchema": {"type": "object", "properties": {}},
+        "description": (
+            "Lists all available footprint libraries accessible to KiCAD. "
+            "search_paths adds extra directories to scan for '*.pretty' footprint "
+            "library folders not registered in any fp-lib-table; they are merged "
+            "into the libraries list and also returned separately in "
+            "search_path_libraries, marked with their source path."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "search_paths": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": (
+                        "Optional extra directories to scan for '*.pretty' footprint "
+                        "library folders, in addition to the configured fp-lib-table "
+                        "entries."
+                    ),
+                },
+            },
+        },
     },
     {
         "name": "search_footprints",

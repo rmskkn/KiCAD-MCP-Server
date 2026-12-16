@@ -443,10 +443,51 @@ class LibraryCommands:
         self.library_manager = library_manager or LibraryManager()
 
     def list_libraries(self, params: Dict) -> Dict:
-        """List all available footprint libraries"""
+        """List all available footprint libraries.
+
+        ``search_paths`` names extra directories to scan for ``*.pretty``
+        footprint library folders that are not registered in any fp-lib-table.
+        Their names are merged into ``libraries`` (so existing callers that
+        only look at that list keep seeing them); ``search_path_libraries``
+        lists the same entries with their filesystem path and source, kept
+        separate from the configured-table libraries.
+        """
         try:
             libraries = self.library_manager.list_libraries()
-            return {"success": True, "libraries": libraries, "count": len(libraries)}
+
+            search_paths = params.get("search_paths") or []
+            extra: List[Dict[str, str]] = []
+            for search_path in search_paths:
+                base_path = Path(search_path)
+                if not base_path.is_dir():
+                    continue
+                for entry in sorted(base_path.glob("*.pretty")):
+                    if not entry.is_dir():
+                        continue
+                    name = entry.stem
+                    if name in libraries:
+                        # Already registered via a configured fp-lib-table; the
+                        # table entry wins, so skip the search_path duplicate.
+                        continue
+                    extra.append(
+                        {
+                            "name": name,
+                            "path": str(entry),
+                            "source": "search_path",
+                        }
+                    )
+
+            all_libraries = list(libraries)
+            for lib in extra:
+                if lib["name"] not in all_libraries:
+                    all_libraries.append(lib["name"])
+
+            return {
+                "success": True,
+                "libraries": all_libraries,
+                "count": len(all_libraries),
+                "search_path_libraries": extra,
+            }
         except Exception as e:
             logger.error(f"Error listing libraries: {e}")
             return {
