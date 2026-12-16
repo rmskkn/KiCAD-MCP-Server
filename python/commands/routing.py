@@ -1892,7 +1892,10 @@ class RoutingCommands:
             def point_in_bbox(px: int, py: int) -> bool:
                 return bbox_x1 <= px <= bbox_x2 and bbox_y1 <= py <= bbox_y2
 
-            # Collect traces: by net name (if available) OR by geometric proximity
+            # Copy only copper local to the source group. A net filter alone
+            # picks up a board-wide net such as GND everywhere on the board,
+            # so every item must also lie in the source bbox (pads +/-5mm).
+            # Net-less pads use the bbox check only.
             use_net_filter = len(source_nets) > 0
             traces_to_copy = []
             vias_to_copy = []
@@ -1900,21 +1903,20 @@ class RoutingCommands:
             for track in list(self.board.Tracks()):
                 is_via = track.Type() == pcbnew.PCB_VIA_T
 
-                if use_net_filter:
-                    # Primary: net-based filter
-                    if track.GetNetname() not in source_nets:
+                if use_net_filter and track.GetNetname() not in source_nets:
+                    continue
+
+                # Locality filter: item must lie within the source group's
+                # own footprint region, regardless of which net it is on.
+                if is_via:
+                    pos = track.GetPosition()
+                    if not point_in_bbox(pos.x, pos.y):
                         continue
                 else:
-                    # Fallback: geometric filter — trace start OR end inside source bbox
-                    if is_via:
-                        pos = track.GetPosition()
-                        if not point_in_bbox(pos.x, pos.y):
-                            continue
-                    else:
-                        s = track.GetStart()
-                        e = track.GetEnd()
-                        if not (point_in_bbox(s.x, s.y) or point_in_bbox(e.x, e.y)):
-                            continue
+                    s = track.GetStart()
+                    e = track.GetEnd()
+                    if not (point_in_bbox(s.x, s.y) or point_in_bbox(e.x, e.y)):
+                        continue
 
                 if is_via:
                     if include_vias:
@@ -1922,7 +1924,9 @@ class RoutingCommands:
                 else:
                     traces_to_copy.append(track)
 
-            filter_method = "net-based" if use_net_filter else "geometric (pads have no nets)"
+            filter_method = (
+                "net-based + local bbox" if use_net_filter else "geometric (pads have no nets)"
+            )
             logger.info(
                 f"copy_routing_pattern: {len(traces_to_copy)} traces, "
                 f"{len(vias_to_copy)} vias selected via {filter_method}"

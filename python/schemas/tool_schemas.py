@@ -1844,7 +1844,7 @@ ROUTING_TOOLS = [
     {
         "name": "copy_routing_pattern",
         "title": "Copy Routing Pattern",
-        "description": "Copies routing pattern from source components to target components. Enables routing replication between identical component groups by calculating and applying position offset.",
+        "description": "Copies routing pattern from source components to target components. Enables routing replication between identical component groups by calculating and applying position offset. Only copies copper local to the source footprints (within their bounding box, optionally further filtered by source nets) — board-wide nets such as GND are not copied in full.",
         "inputSchema": {
             "type": "object",
             "properties": {

@@ -622,7 +622,7 @@ export function registerRoutingTools(server: McpServer, callKicadScript: Functio
   // Copy routing pattern tool
   server.tool(
     "copy_routing_pattern",
-    "Copy routing pattern (traces and vias) from a group of source components to a matching group of target components. The offset is calculated automatically from the position difference between the first source and first target component. Useful for replicating routing between identical circuit blocks.",
+    "Copy routing pattern (traces and vias) from a group of source components to a matching group of target components. The offset is calculated automatically from the position difference between the first source and first target component. Useful for replicating routing between identical circuit blocks. Selection is scoped to copper local to the source group: a trace/via must lie within the source footprints' bounding box (pads +/-5mm), and if the source pads carry a net it must also be on one of those nets. This prevents copying board-wide nets (e.g. GND stitching) that the source footprints merely touch.",
     {
       sourceRefs: z
         .array(z.string())
