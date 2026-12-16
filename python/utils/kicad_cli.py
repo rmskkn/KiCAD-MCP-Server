@@ -25,6 +25,7 @@ test (or a user) can change it without a stale cache masking the new value.
 import logging
 import os
 import platform
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -34,6 +35,38 @@ logger = logging.getLogger("kicad_interface")
 
 _ENV_VARS = ("KICAD_CLI", "KICAD_CLI_PATH")
 _cached_cli: Optional[str] = None
+
+# Matches the board's "(layers ... )" s-expr block, e.g.:
+#   (layers
+#       (0 "F.Cu" signal)
+#       (31 "B.Cu" signal)
+#       ...
+#   )
+_LAYERS_BLOCK_RE = re.compile(r"\(layers\b(.*?)\n\s*\)\n", re.DOTALL)
+_LAYER_NAME_RE = re.compile(r'\(\s*-?\d+\s+"([^"]+)"')
+
+
+def read_board_layer_names(board_path: str) -> List[str]:
+    """Return the untranslated layer names declared in a ``.kicad_pcb``'s
+    ``(layers ...)`` block, in file order.
+
+    KiCad 10's ``kicad-cli pcb export pdf/svg/dxf`` exit 1 if ``--layers`` is
+    omitted — unlike ``gerbers``/``step``/``pos``/etc, which happily default to
+    every enabled layer. Callers use this to build that same "every enabled
+    layer" default for the PDF/SVG/DXF plot commands rather than failing when
+    the caller didn't ask for a specific subset.
+
+    Returns an empty list if the file can't be read or has no layers block;
+    callers should treat that as "no default available" rather than an error.
+    """
+    try:
+        text = Path(board_path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    match = _LAYERS_BLOCK_RE.search(text)
+    if not match:
+        return []
+    return _LAYER_NAME_RE.findall(match.group(1))
 
 
 def _cli_name() -> str:

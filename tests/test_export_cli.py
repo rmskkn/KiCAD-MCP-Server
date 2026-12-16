@@ -174,3 +174,71 @@ class TestFlagConstruction:
         )
         cmd = run.call_args.args[0]
         assert cmd[cmd.index("--bom-col-int-id") + 1] == "FAST P/N"
+
+
+# --- export_pcb_pdf/svg/dxf default --layers (kicad-cli exit 1 without it) --
+# `kicad-cli pcb export pdf/svg/dxf` exits 1 if --layers is omitted, unlike
+# gerbers/step/pos/etc. which default to every enabled layer. These handlers
+# must fall back to the board's own (layers ...) list rather than failing.
+
+_BOARD_WITH_LAYERS = """(kicad_pcb
+\t(layers
+\t\t(0 "F.Cu" signal)
+\t\t(2 "B.Cu" signal)
+\t\t(25 "Edge.Cuts" user)
+\t)
+\t(setup
+\t)
+)
+"""
+
+
+class TestPlotDefaultLayers:
+    @pytest.mark.parametrize("suffix", ["pcb_pdf", "pcb_svg", "pcb_dxf"])
+    def test_falls_back_to_board_layers_when_omitted(self, suffix, tmp_path):
+        board = tmp_path / "board.kicad_pcb"
+        board.write_text(_BOARD_WITH_LAYERS)
+        iface = _make_iface()
+        iface._current_board_path = MagicMock(return_value=str(board))
+
+        result, run = _call(iface, suffix, {"outputPath": "/out/x"})
+
+        assert result["success"] is True, result
+        cmd = run.call_args.args[0]
+        assert "--layers" in cmd
+        assert cmd[cmd.index("--layers") + 1] == "F.Cu,B.Cu,Edge.Cuts"
+
+    @pytest.mark.parametrize("suffix", ["pcb_pdf", "pcb_svg", "pcb_dxf"])
+    def test_explicit_layers_are_not_overridden(self, suffix, tmp_path):
+        board = tmp_path / "board.kicad_pcb"
+        board.write_text(_BOARD_WITH_LAYERS)
+        iface = _make_iface()
+        iface._current_board_path = MagicMock(return_value=str(board))
+
+        result, run = _call(iface, suffix, {"outputPath": "/out/x", "layers": ["F.Cu"]})
+
+        assert result["success"] is True, result
+        cmd = run.call_args.args[0]
+        assert cmd[cmd.index("--layers") + 1] == "F.Cu"
+
+    @pytest.mark.parametrize("suffix", ["pcb_pdf", "pcb_svg", "pcb_dxf"])
+    def test_no_default_available_omits_the_flag(self, suffix, tmp_path):
+        """A board file with no readable (layers ...) block: --layers is left
+        off rather than guessed at, same as kicad-cli's own default."""
+        board = tmp_path / "board.kicad_pcb"
+        board.write_text("(kicad_pcb\n)\n")
+        iface = _make_iface()
+        iface._current_board_path = MagicMock(return_value=str(board))
+
+        _, run = _call(iface, suffix, {"outputPath": "/out/x"})
+
+        cmd = run.call_args.args[0]
+        assert "--layers" not in cmd
+
+    def test_gerber_single_uses_the_gerbers_subcommand(self):
+        """kicad-cli has no 'gerber' subcommand (only 'gerbers'); the old
+        singular name made export_gerber_single always exit 1."""
+        iface = _make_iface()
+        _, run = _call(iface, "gerber_single", {"outputPath": "/out/x.gbr", "layers": ["F.Cu"]})
+        cmd = run.call_args.args[0]
+        assert cmd[:4] == ["kicad-cli", "pcb", "export", "gerbers"]

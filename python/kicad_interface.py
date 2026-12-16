@@ -245,7 +245,7 @@ if utils_dir not in sys.path:
     sys.path.insert(0, utils_dir)
 
 # Import platform helper and add KiCAD paths
-from utils.kicad_cli import kicad_cli_not_found_message, resolve_kicad_cli
+from utils.kicad_cli import kicad_cli_not_found_message, read_board_layer_names, resolve_kicad_cli
 from utils.kicad_process import KiCADProcessManager, check_and_launch_kicad
 from utils.platform_helper import PlatformHelper
 from utils.project_settings_guard import preserve_project_settings
@@ -4374,7 +4374,11 @@ class KiCADInterface(SchematicHandlersMixin):
 
             cmd = [kicad_cli, "pcb", "export", "pdf", "--output", output_path]
 
-            layers = params.get("layers")
+            # kicad-cli pcb export pdf exits 1 if --layers is omitted (unlike
+            # gerbers/step/pos/etc, which default to every enabled layer), so
+            # fall back to the board's own enabled-layer list rather than
+            # failing when the caller didn't ask for a specific subset.
+            layers = params.get("layers") or read_board_layer_names(board_path)
             if layers:
                 cmd += ["--layers", ",".join(layers) if isinstance(layers, list) else str(layers)]
             common_layers = params.get("commonLayers")
@@ -4486,7 +4490,9 @@ class KiCADInterface(SchematicHandlersMixin):
 
             cmd = [kicad_cli, "pcb", "export", "svg", "--output", output_path]
 
-            layers = params.get("layers")
+            # Same default-layers fallback as export_pcb_pdf: this subcommand
+            # also exits 1 if --layers is omitted.
+            layers = params.get("layers") or read_board_layer_names(board_path)
             if layers:
                 cmd += ["--layers", ",".join(layers) if isinstance(layers, list) else str(layers)]
             common_layers = params.get("commonLayers")
@@ -4597,7 +4603,9 @@ class KiCADInterface(SchematicHandlersMixin):
 
             cmd = [kicad_cli, "pcb", "export", "dxf", "--output", output_path]
 
-            layers = params.get("layers")
+            # Same default-layers fallback as export_pcb_pdf: this subcommand
+            # also exits 1 if --layers is omitted.
+            layers = params.get("layers") or read_board_layer_names(board_path)
             if layers:
                 cmd += ["--layers", ",".join(layers) if isinstance(layers, list) else str(layers)]
             common_layers = params.get("commonLayers")
@@ -4673,7 +4681,7 @@ class KiCADInterface(SchematicHandlersMixin):
 
     def _handle_export_gerber_single(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Plot the given layers to a single Gerber file via kicad-cli
-        (`pcb export gerber`).
+        (`pcb export gerbers`).
 
         Singular sibling of export_gerbers: emits ONE Gerber file containing the
         selected layers. Exposes the full single-file Plot option set (X2,
@@ -4707,7 +4715,10 @@ class KiCADInterface(SchematicHandlersMixin):
             if parent:
                 Path(parent).mkdir(parents=True, exist_ok=True)
 
-            cmd = [kicad_cli, "pcb", "export", "gerber", "--output", output_path]
+            # kicad-cli's subcommand is "gerbers" (plural); "gerber" is not a
+            # valid subcommand name and always exits 1 ("did you mean
+            # 'gerbers'").
+            cmd = [kicad_cli, "pcb", "export", "gerbers", "--output", output_path]
 
             layers = params.get("layers")
             if layers:
