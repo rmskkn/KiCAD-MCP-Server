@@ -1467,7 +1467,7 @@ COMPONENT_TOOLS = [
     {
         "name": "duplicate_component",
         "title": "Duplicate Component",
-        "description": "Creates a copy of an existing component with new reference designator.",
+        "description": "Creates a copy of an existing component. If newReference is omitted, the next free number with the source's reference prefix is assigned.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1477,7 +1477,7 @@ COMPONENT_TOOLS = [
                 },
                 "newReference": {
                     "type": "string",
-                    "description": "Reference designator for the new component",
+                    "description": "Reference designator for the new component; auto-assigned if omitted",
                 },
                 "offsetX": {
                     "type": "number",
@@ -1490,7 +1490,7 @@ COMPONENT_TOOLS = [
                     "default": 0,
                 },
             },
-            "required": ["sourceReference", "newReference"],
+            "required": ["sourceReference"],
         },
     },
 ]

@@ -917,7 +917,7 @@ export function registerComponentTools(server: McpServer, callKicadScript: Comma
   // ------------------------------------------------------
   server.tool(
     "duplicate_component",
-    "Duplicate an existing PCB component at an offset position, optionally with a new reference designator.",
+    "Duplicate an existing PCB component at an offset position, optionally with a new reference designator. If newReference is omitted, the next free number with the source's reference prefix is assigned (e.g. duplicating R12 with no R13..R20 on the board yields R13). Pad net assignments are copied from the source as-is.",
     {
       reference: z.string().describe("Reference of component to duplicate"),
       offset: z
@@ -927,7 +927,10 @@ export function registerComponentTools(server: McpServer, callKicadScript: Comma
           unit: z.enum(["mm", "inch", "mil"]).optional(),
         })
         .describe("Offset from original position"),
-      newReference: z.string().optional().describe("New reference designator"),
+      newReference: z
+        .string()
+        .optional()
+        .describe("New reference designator; auto-assigned (next free number) if omitted"),
       count: z.number().optional().describe("Number of duplicates (default: 1)"),
     },
     async ({ reference, offset, newReference, count }) => {

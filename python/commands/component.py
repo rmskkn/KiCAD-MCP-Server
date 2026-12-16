@@ -13,6 +13,7 @@ import pcbnew
 from commands.library import LibraryManager
 from commands.placement_optimizer import PlacementOptimizerCommands
 from utils.board_items import delete_board_item
+from utils.symbol_instances import ReferenceAllocator
 
 logger = logging.getLogger("kicad_interface")
 
@@ -1924,11 +1925,11 @@ class ComponentCommands(PlacementOptimizerCommands):
             position = params.get("position")
             rotation = params.get("rotation")
 
-            if not reference or not new_reference:
+            if not reference:
                 return {
                     "success": False,
                     "message": "Missing parameters",
-                    "errorDetails": "reference and newReference are required",
+                    "errorDetails": "reference is required",
                 }
 
             # Find the source component
@@ -1940,6 +1941,16 @@ class ComponentCommands(PlacementOptimizerCommands):
                     "errorDetails": f"Could not find component: {reference}",
                 }
 
+            # newReference is optional (the schema never required it): pick the
+            # next free number with the source's reference prefix, the same rule
+            # KiCad's own annotator uses, so "duplicate R12" without a name just
+            # works.
+            if not new_reference:
+                allocator = ReferenceAllocator(
+                    fp.GetReference() for fp in self.board.GetFootprints()
+                )
+                new_reference = allocator.next_for(reference)
+
             # Check if new reference already exists
             if self.board.FindFootprintByReference(new_reference):
                 return {
@@ -1948,19 +1959,16 @@ class ComponentCommands(PlacementOptimizerCommands):
                     "errorDetails": f"A component with reference {new_reference} already exists",
                 }
 
-            # Create new footprint with the same properties
-            new_module = pcbnew.FOOTPRINT(self.board)
-            # For KiCAD 9.x compatibility, use SetFPID instead of SetFootprintName
-            new_module.SetFPID(source.GetFPID())
-            new_module.SetValue(source.GetValue())
+            # Duplicate() is the footprint's own copy: it clones every pad, field,
+            # graphic and 3D model and hands the copy a fresh UUID. The old code
+            # built a new FOOTPRINT by hand and copied pads with PAD.Copy(), a
+            # method KiCad 10's SWIG bindings no longer expose on PAD
+            # ("'PAD' object has no attribute 'Copy'"); PAD now only exposes
+            # ClonePad(), and FOOTPRINT.Duplicate() copies the whole footprint in
+            # one call without needing it. ``False`` keeps the duplicate out of
+            # any group the source belongs to.
+            new_module = pcbnew.Cast_to_FOOTPRINT(source.Duplicate(False))
             new_module.SetReference(new_reference)
-            new_module.SetLayer(source.GetLayer())
-
-            # Copy pads and other items
-            for pad in source.Pads():
-                new_pad = pcbnew.PAD(new_module)
-                new_pad.Copy(pad)
-                new_module.Add(new_pad)
 
             # Set position if provided, otherwise use offset from original
             if position:
