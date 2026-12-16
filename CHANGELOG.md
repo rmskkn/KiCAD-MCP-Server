@@ -125,6 +125,35 @@ All notable changes to the KiCAD MCP Server project are documented here.
   the board outline on each. An explicit `layers` list gives the same output as
   before.
 
+- **`place_component_array` and `align_components` read their parameters.**
+  Every grid call to `place_component_array` failed, because the code wanted a
+  `count` that no schema sent, and it ignored `footprint`, `startX`, `startY`,
+  `rowSpacing`, `columnSpacing`, `startNumber` and `startReference`. `count` now
+  defaults to rows times columns, the names work as listed, and
+  `startReference: "R5"` numbers the parts from R5. `align_components` ignored
+  `alignmentType` and `direction` and always aligned horizontally. Both now pick
+  the mode, `referenceComponent` lines the parts up on that part, and `grid`
+  snaps them to a grid of `spacing` mm.
+
+- **`route_trace` documents its real parameters.** The Python tool schema
+  described `points` and `netName`, but the tool takes `start`, `end`, `layer`,
+  `width` and `net`. The schema now lists those, and `netName` still works as
+  another name for `net`.
+
+- **`set_design_rules` sets `requireCourtyard`.** It ignored the parameter. It
+  now sets KiCad's "Footprint has no courtyard" DRC check to error (`true`) or
+  ignore (`false`) in the `.kicad_pro`, and `get_design_rules` reports it. The
+  board save after the call also no longer puts the old severity back.
+  `courtyardClearance` is gone: KiCad's courtyard check only tests for overlap
+  and has no distance to set.
+
+- **`add_schematic_component` accepts the flat `symbol` form, and
+  `list_libraries` reads `search_paths`.** The flat call that the Python schema
+  documents (`symbol: "Device:R"`, `reference`, `x`, `y`) was ignored; it now
+  places the part like the nested `component` form. `list_libraries` now scans
+  each `search_paths` folder for `.pretty` libraries that are not in
+  `fp-lib-table` and lists them in `search_path_libraries`.
+
 - **`add_sheet_pin` puts the pin name inside the sheet box.** It wrote the
   text justification the wrong way round for pins on the right, left and
   bottom edges. KiCad then drew those names outside the box, on top of the
