@@ -509,8 +509,14 @@ class TestListFloatingLabelsIntegration:
             result = iface._handle_list_schematic_nets({"schematicPath": str(sch_path)})
 
         assert result["success"] is True
-        assert result["count"] == 1
-        net = result["nets"][0]
-        assert net["name"] == "FLOATING_NET"
-        assert "connected_pin_count" in net
-        assert net["connected_pin_count"] == 0
+        if result["net_source"] == "kicad-cli":
+            # KiCad's own netlist does not synthesize a net for a label that
+            # has no connected pins -- list_floating_labels is the tool for
+            # finding those; a dangling label simply isn't a net.
+            assert result["count"] == 0
+        else:
+            assert result["count"] == 1
+            net = result["nets"][0]
+            assert net["name"] == "FLOATING_NET"
+            assert "connected_pin_count" in net
+            assert net["connected_pin_count"] == 0

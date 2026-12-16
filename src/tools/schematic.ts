@@ -1023,7 +1023,13 @@ edit_schematic_component and set its value to an empty string.`,
   // List all nets in schematic
   server.tool(
     "list_schematic_nets",
-    "List all nets in the schematic with their connections.",
+    "List all nets in the schematic with their connections, covering every sheet of a " +
+      "hierarchical design (not just the root). Nets are read from KiCad's own netlist " +
+      "(kicad-cli) when available, which includes power-symbol nets (GND, +12V, ...) and " +
+      "auto-named unconnected-(REF-PinN) nets for unwired pins; otherwise falls back to a " +
+      "built-in label/wire walker that still covers the whole hierarchy and power nets but " +
+      "cannot invent names for unconnected pins. The response's net_source field says which " +
+      "was used.",
     {
       schematicPath: z.string().describe("Path to the .kicad_sch file"),
     },
@@ -1031,9 +1037,10 @@ edit_schematic_component and set its value to an empty string.`,
       const result = await callKicadScript("list_schematic_nets", args);
       if (result.success) {
         const nets = result.nets || [];
+        const sourceNote = result.net_source ? ` (source: ${result.net_source})` : "";
         if (nets.length === 0) {
           return {
-            content: [{ type: "text", text: "No nets found in schematic." }],
+            content: [{ type: "text", text: `No nets found in schematic.${sourceNote}` }],
           };
         }
         const lines = nets.map((n: any) => {
@@ -1046,7 +1053,7 @@ edit_schematic_component and set its value to an empty string.`,
           content: [
             {
               type: "text",
-              text: `Nets (${nets.length}):\n${lines.join("\n")}`,
+              text: `Nets (${nets.length})${sourceNote}:\n${lines.join("\n")}`,
             },
           ],
         };
@@ -1100,8 +1107,9 @@ edit_schematic_component and set its value to an empty string.`,
   // List all labels in schematic
   server.tool(
     "list_schematic_labels",
-    "List all net labels, global labels, and power flags in the schematic. " +
-      "Optionally filter by label name (netName) and/or label type (labelType).",
+    "List all net labels, global labels, hierarchical labels, and power flags in the schematic. " +
+      "Optionally filter by label name (netName) and/or label type (labelType). Only this one " +
+      "sheet is scanned; call it per sheet file for a hierarchical design.",
     {
       schematicPath: z.string().describe("Path to the .kicad_sch file"),
       netName: z
@@ -1111,10 +1119,10 @@ edit_schematic_component and set its value to an empty string.`,
           "Filter to labels whose name exactly matches this string (case-sensitive). Omit to return all labels.",
         ),
       labelType: z
-        .enum(["net", "global", "power"])
+        .enum(["net", "global", "hierarchical", "power"])
         .optional()
         .describe(
-          "Filter by label type. 'net' = local label, 'global' = global label, 'power' = power symbol. Omit to return all types.",
+          "Filter by label type. 'net' = local label, 'global' = global label, 'hierarchical' = hierarchical label (sheet pin boundary), 'power' = power symbol. Omit to return all types.",
         ),
     },
     async (args: { schematicPath: string; netName?: string; labelType?: string }) => {

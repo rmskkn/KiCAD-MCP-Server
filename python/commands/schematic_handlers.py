@@ -1829,21 +1829,25 @@ class SchematicHandlersMixin:
             return {"success": False, "message": str(e)}
 
     def _handle_list_schematic_nets(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """List all nets in a schematic with their connections"""
+        """List all nets in a schematic with their connections.
+
+        Nets come from KiCad's own netlist (``kicad-cli sch export netlist``)
+        when it is available — the same reference ``sync_schematic_to_board``
+        uses (see utils/kicad_netlist.py). That is the only source that
+        resolves power-symbol nets (GND, +12V, ...), bridges a net's name
+        across sheet boundaries via hierarchical labels/sheet pins, and
+        reports KiCad's auto-generated ``unconnected-(REF-PinN)`` nets for
+        unwired pins — none of which the built-in label walker below can
+        see on its own.
+
+        The built-in walker (``get_connections_for_nets``) is used only as a
+        fallback when kicad-cli is missing or the schematic has not been
+        saved to a real path (e.g. mocked schematics in unit tests). It still
+        traverses every reachable sub-sheet and includes power-symbol nets,
+        but will not invent names for unconnected pins the way kicad-cli does.
+        """
         logger.info("Listing schematic nets")
         try:
-            from commands.pin_locator import PinLocator
-            from commands.wire_connectivity import (
-                _build_adjacency,
-                _discover_sub_sheets,
-                _load_sexp,
-                _parse_labels_sexp,
-                _parse_virtual_connections,
-                _parse_wires,
-                count_pins_on_net,
-                get_connections_for_nets,
-            )
-
             schematic_path = params.get("schematicPath")
             if not schematic_path:
                 return {"success": False, "message": "schematicPath is required"}
@@ -1853,81 +1857,46 @@ class SchematicHandlersMixin:
             except SchematicLoadError as e:
                 return e.to_response()
 
-            # Collect net names from the top-level sheet using sexpdata.
-            # Falls back to kicad-skip's label collections when the file
-            # cannot be read (e.g. mocked schematics in unit tests).
-            net_names: set = set()
-            sexp_loaded = False
-            try:
-                sexp = _load_sexp(schematic_path)
-                sexp_loaded = True
-                _, label_to_points = _parse_labels_sexp(sexp)
-                net_names.update(label_to_points.keys())
-            except Exception as e:
-                logger.debug(
-                    f"Could not parse labels from {schematic_path} via sexp ({e}); "
-                    "falling back to kicad-skip label collections"
-                )
-                for attr in ("label", "global_label"):
-                    if not hasattr(schematic, attr):
-                        continue
-                    for label in getattr(schematic, attr):
-                        if hasattr(label, "value"):
-                            net_names.add(label.value)
+            netlist = None
+            kicad_cli = self._find_kicad_cli_static()
+            if kicad_cli and Path(schematic_path).exists():
+                from utils.kicad_netlist import export_netlist
 
-            # Collect net names from all sub-sheets (only when the parent
-            # sheet was readable; fake/mock paths skip recursion entirely).
-            if sexp_loaded:
-                sub_sheets = _discover_sub_sheets(schematic_path)
-                for sub_path in sub_sheets:
-                    try:
-                        sub_sexp = _load_sexp(sub_path)
-                        _, sub_label_to_points = _parse_labels_sexp(sub_sexp)
-                        net_names.update(sub_label_to_points.keys())
-                    except Exception as e:
-                        logger.warning(f"Error reading sub-sheet {sub_path}: {e}")
+                netlist = export_netlist(kicad_cli, schematic_path)
 
-            # Pre-build shared wire graph structures for efficiency
-            all_wires = _parse_wires(schematic)
-            if all_wires:
-                adjacency, iu_to_wires = _build_adjacency(all_wires)
+            if netlist is not None:
+                net_source = "kicad-cli"
+                sorted_net_names = list(netlist.net_names)
+                connections_by_net: Dict[str, List[Dict[str, str]]] = {
+                    name: [] for name in sorted_net_names
+                }
+                for (ref, pin), net_name in netlist.pad_nets.items():
+                    connections_by_net.setdefault(net_name, []).append(
+                        {"component": ref, "pin": pin}
+                    )
             else:
-                adjacency, iu_to_wires = [], {}
-            point_to_label, label_to_points = _parse_virtual_connections(schematic, schematic_path)
-
-            # One shared locator + one batched connectivity pass: every sheet
-            # is parsed and pin-located once for the whole net list, instead of
-            # once per net (which made this handler O(nets × sheet size) and
-            # took minutes on large flat schematics).
-            sorted_net_names = sorted(net_names)
-            locator = PinLocator(memoize_pins=True)  # this request only
-            connections_by_net = get_connections_for_nets(
-                schematic, schematic_path, sorted_net_names, locator=locator
-            )
+                net_source = "built-in"
+                sorted_net_names, connections_by_net = self._list_nets_builtin(
+                    schematic, schematic_path
+                )
 
             nets = []
             for net_name in sorted_net_names:
-                connections = connections_by_net[net_name]
-                pin_count = count_pins_on_net(
-                    schematic,
-                    schematic_path,
-                    net_name,
-                    all_wires,
-                    iu_to_wires,
-                    adjacency,
-                    point_to_label,
-                    label_to_points,
-                    locator=locator,
-                )
+                connections = connections_by_net.get(net_name, [])
                 nets.append(
                     {
                         "name": net_name,
                         "connections": connections,
-                        "connected_pin_count": pin_count,
+                        "connected_pin_count": len(connections),
                     }
                 )
 
-            return {"success": True, "nets": nets, "count": len(nets)}
+            return {
+                "success": True,
+                "nets": nets,
+                "count": len(nets),
+                "net_source": net_source,
+            }
 
         except Exception as e:
             logger.error(f"Error listing schematic nets: {e}")
@@ -1935,6 +1904,89 @@ class SchematicHandlersMixin:
 
             logger.error(traceback.format_exc())
             return {"success": False, "message": str(e)}
+
+    @staticmethod
+    def _list_nets_builtin(
+        schematic: Any, schematic_path: str
+    ) -> Tuple[List[str], Dict[str, List[Dict[str, str]]]]:
+        """Fallback net discovery/connectivity when kicad-cli is unavailable.
+
+        Collects net names from labels (local/global/hierarchical) *and*
+        power-symbol nets (GND, +12V, ...) across the root sheet and every
+        reachable sub-sheet, then resolves connections for all of them in
+        one batched pass via :func:`get_connections_for_nets`, which already
+        traverses the full hierarchy.
+        """
+        from commands.pin_locator import PinLocator
+        from commands.wire_connectivity import (
+            _discover_sub_sheets,
+            _load_sexp,
+            _parse_labels_sexp,
+            _parse_virtual_connections,
+            get_connections_for_nets,
+        )
+
+        # Collect net names from the top-level sheet using sexpdata. Falls
+        # back to kicad-skip's label collections when the file cannot be
+        # read (e.g. mocked schematics in unit tests).
+        net_names: set = set()
+        sexp_loaded = False
+        sexp = None
+        try:
+            sexp = _load_sexp(schematic_path)
+            sexp_loaded = True
+            _, label_to_points = _parse_labels_sexp(sexp)
+            net_names.update(label_to_points.keys())
+        except Exception as e:
+            logger.debug(
+                f"Could not parse labels from {schematic_path} via sexp ({e}); "
+                "falling back to kicad-skip label collections"
+            )
+            for attr in ("label", "global_label"):
+                if not hasattr(schematic, attr):
+                    continue
+                for label in getattr(schematic, attr):
+                    if hasattr(label, "value"):
+                        net_names.add(label.value)
+
+        # Power-symbol nets (GND, +12V, ...) on the root sheet. These never
+        # appear as `label`/`global_label`/`hierarchical_label` elements, so
+        # _parse_labels_sexp above cannot see them.
+        try:
+            _, root_virtual_points = _parse_virtual_connections(
+                schematic, schematic_path, sexp=sexp if sexp_loaded else None
+            )
+            net_names.update(root_virtual_points.keys())
+        except Exception as e:
+            logger.warning(f"Error collecting power-symbol nets from {schematic_path}: {e}")
+
+        # Collect net names (labels + power symbols) from all sub-sheets
+        # (only when the parent sheet was readable; fake/mock paths skip
+        # recursion entirely).
+        if sexp_loaded:
+            sub_sheets = _discover_sub_sheets(schematic_path)
+            for sub_path in sub_sheets:
+                try:
+                    sub_sexp = _load_sexp(sub_path)
+                    _, sub_label_to_points = _parse_labels_sexp(sub_sexp)
+                    net_names.update(sub_label_to_points.keys())
+                    sub_schematic = SchematicManager.load_schematic(sub_path)
+                    _, sub_virtual_points = _parse_virtual_connections(
+                        sub_schematic, sub_path, sexp=sub_sexp
+                    )
+                    net_names.update(sub_virtual_points.keys())
+                except Exception as e:
+                    logger.warning(f"Error reading sub-sheet {sub_path}: {e}")
+
+        # One shared locator + one batched connectivity pass: every sheet is
+        # parsed and pin-located once for the whole net list, instead of once
+        # per net.
+        sorted_net_names = sorted(net_names)
+        locator = PinLocator(memoize_pins=True)  # this request only
+        connections_by_net = get_connections_for_nets(
+            schematic, schematic_path, sorted_net_names, locator=locator
+        )
+        return sorted_net_names, connections_by_net
 
     def _handle_list_schematic_wires(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """List all wires in a schematic"""
@@ -1981,7 +2033,7 @@ class SchematicHandlersMixin:
             return {"success": False, "message": str(e)}
 
     def _handle_list_schematic_labels(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """List all net labels and power flags in a schematic"""
+        """List all net labels, global labels, hierarchical labels and power flags."""
         logger.info("Listing schematic labels")
         try:
             schematic_path = params.get("schematicPath")
@@ -1991,9 +2043,12 @@ class SchematicHandlersMixin:
             net_name = params.get("netName")
             label_type = params.get("labelType")
 
-            _valid_label_types = {"net", "global", "power"}
+            _valid_label_types = {"net", "global", "hierarchical", "power"}
             if label_type is not None and label_type not in _valid_label_types:
-                return {"success": False, "message": "labelType must be one of: net, global, power"}
+                return {
+                    "success": False,
+                    "message": "labelType must be one of: net, global, hierarchical, power",
+                }
 
             try:
                 schematic = SchematicManager.load_schematic(schematic_path)
@@ -2032,6 +2087,42 @@ class SchematicHandlersMixin:
                             {
                                 "name": label.value,
                                 "type": "global",
+                                "position": {"x": float(pos[0]), "y": float(pos[1])},
+                            }
+                        )
+
+            # Hierarchical labels. kicad-skip does not reliably expose a
+            # hierarchical_label collection, so parse the raw sexpdata tree
+            # when the schematic is a real file on disk; fall back to the
+            # kicad-skip collection for mocked schematics in unit tests.
+            if Path(schematic_path).exists():
+                from commands.wire_connectivity import (
+                    _IU_PER_MM,
+                    _parse_hierarchical_labels_sexp,
+                )
+
+                hier_points = _parse_hierarchical_labels_sexp(schematic_path)
+                for name, points in hier_points.items():
+                    for ix, iy in points:
+                        labels.append(
+                            {
+                                "name": name,
+                                "type": "hierarchical",
+                                "position": {"x": ix / _IU_PER_MM, "y": iy / _IU_PER_MM},
+                            }
+                        )
+            elif hasattr(schematic, "hierarchical_label"):
+                for label in schematic.hierarchical_label:
+                    if hasattr(label, "value"):
+                        pos = (
+                            label.at.value
+                            if hasattr(label, "at") and hasattr(label.at, "value")
+                            else [0, 0]
+                        )
+                        labels.append(
+                            {
+                                "name": label.value,
+                                "type": "hierarchical",
                                 "position": {"x": float(pos[0]), "y": float(pos[1])},
                             }
                         )
