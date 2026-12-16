@@ -66,7 +66,6 @@ KNOWN_ZOD_UNREAD: Dict[str, Set[str]] = {
 # tool_schemas.py property names the Python handler never reads.
 KNOWN_JSONRPC_UNREAD: Dict[str, Set[str]] = {
     "add_schematic_component": {"symbol"},
-    "route_trace": {"netName", "points"},
 }
 
 # TypeScript tools that call a Python command with no entry in command_routes:

@@ -184,6 +184,32 @@ def test_route_trace_reports_an_invalid_layer() -> None:
     assert "F.SilkS" in result["errorDetails"]
 
 
+# --- route_trace handler: netName alias (#407) -------------------------------
+#
+# tool_schemas.py declared netName for route_trace while the zod schema (and
+# this handler) only ever read net. Keep netName working as an alias for
+# JSON-RPC callers that already send it, same as the SWIG handler.
+
+
+def test_route_trace_honours_jsonrpc_netName() -> None:
+    iface = _iface()
+
+    result = iface._ipc_route_trace(_trace(net=None, netName="GND"))
+
+    assert result["success"] is True, result
+    assert iface.ipc_board_api.add_track.call_args.kwargs["net_name"] == "GND"
+    assert result["trace"]["net"] == "GND"
+
+
+def test_route_trace_net_wins_over_netName() -> None:
+    iface = _iface()
+
+    result = iface._ipc_route_trace(_trace(net="GND", netName="OTHER"))
+
+    assert result["success"] is True, result
+    assert iface.ipc_board_api.add_track.call_args.kwargs["net_name"] == "GND"
+
+
 # --- add_track backend: the layer kipy gets --------------------------------
 
 

@@ -6284,7 +6284,9 @@ print("ok")
 
             layer = params.get("layer", "F.Cu")
             width = params.get("width", 0.25)
-            net = params.get("net")
+            # netName is accepted as an alias for net (older tool_schemas.py
+            # documented the param that way).
+            net = params.get("net") or params.get("netName")
 
             # Each point is {x, y, unit}, as on the SWIG path (_get_point). The
             # older flat form (startX, startY, endX, endY) uses the top-level unit.

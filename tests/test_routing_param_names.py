@@ -438,6 +438,112 @@ def test_add_via_refuses_types_it_cannot_build(via_board, via_type):
     assert via_board.added == []
 
 
+# --- route_trace: netName alias (#407) ---------------------------------------
+#
+# tool_schemas.py declared netName and points for route_trace while the zod
+# schema (and both handlers) only ever read start/end/layer/width/net. Fixing
+# the JSON schema to describe the real params left tool_schemas.py's old name
+# unreachable through the schema; keep it working as an alias for JSON-RPC
+# callers that already send it, same as add_via's netName above.
+
+
+class _TraceTrack:
+    def __init__(self, board):
+        self.start = self.end = self.layer = self.net = self.width = None
+
+    def SetStart(self, p) -> None:
+        self.start = p
+
+    def SetEnd(self, p) -> None:
+        self.end = p
+
+    def SetLayer(self, layer_id) -> None:
+        self.layer = layer_id
+
+    def SetNet(self, net) -> None:
+        self.net = net
+
+    def SetWidth(self, width_nm: int) -> None:
+        self.width = width_nm
+
+    def GetWidth(self) -> int:
+        return self.width
+
+
+class _TraceNets(dict):
+    def has_key(self, name: str) -> bool:
+        return name in self
+
+
+class _TraceNetInfo:
+    def __init__(self, nets):
+        self._nets = nets
+
+    def NetsByName(self):
+        return self._nets
+
+
+class _TraceBoard:
+    def __init__(self, nets):
+        self.added = []
+        self._netinfo = _TraceNetInfo(_TraceNets(nets))
+
+    def GetLayerID(self, name: str) -> int:
+        return {"F.Cu": 0, "B.Cu": 2}.get(name, -1)
+
+    def IsLayerEnabled(self, layer_id: int) -> bool:
+        return layer_id in (0, 2)
+
+    def GetNetInfo(self):
+        return self._netinfo
+
+    def Add(self, item) -> None:
+        self.added.append(item)
+
+
+@pytest.fixture
+def trace_board(monkeypatch):
+    monkeypatch.setattr(routing_mod.pcbnew, "VECTOR2I", _Vec)
+    monkeypatch.setattr(routing_mod.pcbnew, "PCB_TRACK", _TraceTrack)
+    return _TraceBoard({"GND": GND})
+
+
+def _trace_params(**overrides):
+    params = {
+        "start": {"x": 0, "y": 0, "unit": "mm"},
+        "end": {"x": 5, "y": 0, "unit": "mm"},
+        "layer": "F.Cu",
+        "width": 0.25,
+    }
+    params.update(overrides)
+    return params
+
+
+def test_route_trace_honours_jsonrpc_netName(trace_board):
+    """tool_schemas.py documented netName; the handler never read it."""
+    result = RoutingCommands(trace_board).route_trace(_trace_params(netName="GND"))
+    assert result["success"], result
+    (track,) = trace_board.added
+    assert track.net is GND
+
+
+def test_route_trace_without_net_or_netName_leaves_net_unset(trace_board):
+    result = RoutingCommands(trace_board).route_trace(_trace_params())
+    assert result["success"], result
+    (track,) = trace_board.added
+    assert track.net is None
+
+
+def test_route_trace_net_wins_over_netName(trace_board):
+    """When both are given, the zod-documented ``net`` takes priority."""
+    other = object()
+    trace_board._netinfo._nets["OTHER"] = other
+    result = RoutingCommands(trace_board).route_trace(_trace_params(net="GND", netName="OTHER"))
+    assert result["success"], result
+    (track,) = trace_board.added
+    assert track.net is GND
+
+
 def test_add_via_bad_unit_is_an_error(via_board):
     result = RoutingCommands(via_board).add_via(
         {"position": {"x": 1, "y": 1, "unit": "furlong"}, "net": "GND"}

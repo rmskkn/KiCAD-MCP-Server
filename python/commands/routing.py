@@ -880,7 +880,9 @@ class RoutingCommands:
             end = params.get("end")
             layer = params.get("layer", "F.Cu")
             width = params.get("width")
-            net = params.get("net")
+            # netName is accepted as an alias for net (older tool_schemas.py
+            # documented the param that way).
+            net = params.get("net") or params.get("netName")
             via = params.get("via", False)
 
             if not start or not end:

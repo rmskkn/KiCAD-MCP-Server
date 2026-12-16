@@ -1582,7 +1582,14 @@ ROUTING_TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "netName": {"type": "string", "description": "Net name for this trace"},
+                "start": {
+                    "type": "object",
+                    "description": "Start position, either {x, y, unit} or {componentRef, pad}",
+                },
+                "end": {
+                    "type": "object",
+                    "description": "End position, either {x, y, unit} or {componentRef, pad}",
+                },
                 "layer": {
                     "type": "string",
                     "description": "Layer to route on (e.g., F.Cu, B.Cu)",
@@ -1593,19 +1600,12 @@ ROUTING_TOOLS = [
                     "description": "Trace width in millimeters",
                     "minimum": 0.1,
                 },
-                "points": {
-                    "type": "array",
-                    "description": "Array of [x, y] waypoints in millimeters",
-                    "items": {
-                        "type": "array",
-                        "items": {"type": "number"},
-                        "minItems": 2,
-                        "maxItems": 2,
-                    },
-                    "minItems": 2,
+                "net": {
+                    "type": "string",
+                    "description": "Net name for this trace (netName is accepted as an alias)",
                 },
             },
-            "required": ["points", "width"],
+            "required": ["start", "end", "layer", "width", "net"],
         },
     },
     {
