@@ -147,6 +147,28 @@ def test_audit_against_a_reference_file(tmp_path):
 
 @pytest.mark.integration
 @pytest.mark.real_pcbnew
+def test_audit_against_a_reference_file_without_a_kicad_pcb_extension(tmp_path):
+    """pcbnew.LoadBoard guesses the plugin from the extension when none is given,
+    so a reference file that is a byte-for-byte board but named e.g. ``.orig``
+    must still load (and not crash with a 'NoneType has no GetTracks' error)."""
+    _require_pcbnew()
+    ref = tmp_path / "ref.kicad_pcb"
+    uuids = _board(ref)
+    cur = tmp_path / "board.kicad_pcb"
+    shutil.copy(ref, cur)
+    _change_net(cur, uuids[0], "ISENSE_ADC")
+
+    odd_name_ref = tmp_path / "board.kicad_pcb.orig"
+    shutil.copy(ref, odd_name_ref)
+
+    r = _audit({"boardPath": str(cur), "reference": str(odd_name_ref)})
+    assert r["success"], r
+    assert r["vias_compared"] == 3
+    assert r["net_transitions"] == {"GND -> ISENSE_ADC": 1}
+
+
+@pytest.mark.integration
+@pytest.mark.real_pcbnew
 def test_audit_against_a_git_revision(tmp_path):
     _require_pcbnew()
     if not shutil.which("git"):

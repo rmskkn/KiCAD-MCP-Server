@@ -197,6 +197,22 @@ def reference_file(board_path: str, reference: str, tmpdir: str) -> Tuple[Option
     return str(out), f"git {reference}:{rel}"
 
 
+def _load_board(path: str, pcbnew: Any) -> Any:
+    """Load a KiCad board file whatever its extension.
+
+    Without an explicit format ``LoadBoard`` guesses the plugin from the
+    extension and returns ``None`` for a name such as ``x.kicad_pcb.orig``.
+    Raise ``ValueError`` when the board cannot be loaded.
+    """
+    try:
+        board = pcbnew.LoadBoard(path, pcbnew.PCB_IO_MGR.KICAD_SEXP)
+    except Exception as exc:
+        raise ValueError(f"pcbnew could not load {path}: {exc}") from exc
+    if board is None:
+        raise ValueError(f"pcbnew.LoadBoard returned no board for {path}")
+    return board
+
+
 def audit_via_nets(board_path: str, reference: str) -> Dict[str, Any]:
     """Compare the vias of the saved board at *board_path* with *reference*."""
     import pcbnew
@@ -207,9 +223,16 @@ def audit_via_nets(board_path: str, reference: str) -> Dict[str, Any]:
         ref_path, ref_desc = reference_file(board_path, reference, tmp)
         if ref_path is None:
             return {"success": False, "message": f"Failed to read the reference: {ref_desc}"}
-        ref_board = pcbnew.LoadBoard(ref_path)
+        try:
+            ref_board = _load_board(ref_path, pcbnew)
+        except ValueError as exc:
+            return {"success": False, "message": f"Failed to read the reference: {exc}"}
         ref_vias = read_vias(ref_board)
-    cur_vias = read_vias(pcbnew.LoadBoard(board_path))
+    try:
+        cur_board = _load_board(board_path, pcbnew)
+    except ValueError as exc:
+        return {"success": False, "message": f"Failed to read the board: {exc}"}
+    cur_vias = read_vias(cur_board)
     result = compare_vias(ref_vias, cur_vias)
     n = result["net_changed_count"]
     summary = (
