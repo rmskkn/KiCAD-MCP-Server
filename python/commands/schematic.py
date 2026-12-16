@@ -163,6 +163,14 @@ class SchematicManager:
                 base_name = name if name.endswith(".kicad_sch") else f"{name}.kicad_sch"
                 output_path = os.path.join(path, base_name) if path else base_name
 
+            # Create the target directory if it doesn't exist yet. Without
+            # this, shutil.copy()/open(..., "w") below fail with a bare
+            # ENOENT on the .kicad_sch file inside a missing stage/sub-sheet
+            # directory rather than a clear "directory missing" message.
+            output_dir = os.path.dirname(output_path)
+            if output_dir:
+                os.makedirs(output_dir, exist_ok=True)
+
             if os.path.exists(template_path):
                 # Copy template to target location
                 shutil.copy(template_path, output_path)
