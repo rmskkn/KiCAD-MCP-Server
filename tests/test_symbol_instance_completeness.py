@@ -217,9 +217,11 @@ class TestPerPinUuids:
             sch, "Device", "R", reference="R1", value="10k", x=100, y=100
         )
         block = _placed_block(sch)
-        # Device:R has two pins; both must be emitted with a uuid.
-        assert re.search(r'\(pin "1" \(uuid "[0-9a-fA-F-]{36}"\)\)', block)
-        assert re.search(r'\(pin "2" \(uuid "[0-9a-fA-F-]{36}"\)\)', block)
+        # Device:R has two pins; both must be emitted with a uuid. Tolerant of
+        # the canonical one-tab-per-level layout, where the (uuid ...) sits on
+        # its own line under (pin "N" ...) rather than inline.
+        assert re.search(r'\(pin "1"\s*\(uuid "[0-9a-fA-F-]{36}"\)\s*\)', block)
+        assert re.search(r'\(pin "2"\s*\(uuid "[0-9a-fA-F-]{36}"\)\s*\)', block)
 
     def test_unit_pin_selection(self, tmp_path: Any) -> None:
         sch = tmp_path / "dual.kicad_sch"

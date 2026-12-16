@@ -44,14 +44,18 @@ _DEVICE_SCH = _POWER_SCH.replace('"power:GND"', '"Device:R"').replace(
 
 
 def _placed_block(text: str) -> str:
-    return text[text.rfind("(symbol (lib_id") :]
+    m = re.search(r"\(symbol\s*\(lib_id", text)
+    assert m is not None, f"no placed instance in:\n{text[:2000]}"
+    return text[m.start() :]
 
 
 def _property_block(text: str, name: str) -> str:
     """The placed instance's (property "<name>" ...) block, up to the next property."""
     block = _placed_block(text)
     m = re.search(
-        r'\(property "' + re.escape(name) + r'".*?(?=\n    \(property |\n    \(pin )', block, re.S
+        r'\(property "' + re.escape(name) + r'".*?(?=\n\s*\(property |\n\s*\(pin )',
+        block,
+        re.S,
     )
     assert m is not None, f"no {name} property in placed instance"
     return m.group(0)

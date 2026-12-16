@@ -31,12 +31,16 @@ def _write_temp_sch(content: str) -> Path:
 
 
 def _unit_values_in_file(path: Path) -> list[int]:
-    """Return all (unit N) values written for symbol instances in the schematic."""
+    """Return all (unit N) values written for symbol instances in the schematic.
+
+    Tolerant of both the legacy single-line header and the canonical
+    one-tab-per-level layout (``(symbol`` / ``(lib_id ...)`` / ``(at ...)`` /
+    ``(unit N)`` each on their own line).
+    """
     content = path.read_text()
-    # Match top-level symbol instances: (symbol (lib_id ...) (at ...) (unit N) ...)
     return [
         int(n)
-        for n in re.findall(r"\(symbol \(lib_id [^)]+\) \(at [^)]+\) \(unit (\d+)\)", content)
+        for n in re.findall(r"\(symbol\s*\(lib_id [^)]+\)\s*\(at [^)]+\)\s*\(unit (\d+)\)", content)
     ]
 
 
@@ -384,7 +388,7 @@ class TestGridSnap:
             sch, "Device", "R", reference="R1", value="1k", x=100, y=100
         )
         content = sch.read_text()
-        at = re.search(r'\(symbol \(lib_id "Device:R"\) \(at ([\d.]+) ([\d.]+)', content)
+        at = re.search(r'\(symbol\s*\(lib_id "Device:R"\)\s*\(at ([\d.]+) ([\d.]+)', content)
         assert at is not None
         for coord in (float(at.group(1)), float(at.group(2))):
             # on-grid ⇔ coord / 1.27 is (near) an integer
@@ -399,7 +403,7 @@ class TestGridSnap:
             sch, "Device", "R", reference="R1", value="1k", x=101.6, y=50.8
         )
         content = sch.read_text()
-        at = re.search(r'\(symbol \(lib_id "Device:R"\) \(at ([\d.]+) ([\d.]+)', content)
+        at = re.search(r'\(symbol\s*\(lib_id "Device:R"\)\s*\(at ([\d.]+) ([\d.]+)', content)
         assert at is not None
         assert float(at.group(1)) == 101.6
         assert float(at.group(2)) == 50.8
@@ -414,7 +418,7 @@ class TestGridSnap:
             sch, "Device", "R", reference="R1", value="1k", x=100, y=100
         )
         content = sch.read_text()
-        at = re.search(r'\(symbol \(lib_id "Device:R"\) \(at ([\d.]+) ([\d.]+)', content)
+        at = re.search(r'\(symbol\s*\(lib_id "Device:R"\)\s*\(at ([\d.]+) ([\d.]+)', content)
         assert at is not None
         assert at.group(1) == "100.33", f"file contains {at.group(1)!r}"
         assert at.group(2) == "100.33"
@@ -523,7 +527,7 @@ def _write_project_lib(
 
 def _placed_power_block(text: str, reference: str, lib_id: str = "power:GND") -> str:
     """The placed *lib_id* block whose Reference property is *reference*."""
-    starts = [m.start() for m in re.finditer(rf'\(symbol \(lib_id "{re.escape(lib_id)}"\)', text)]
+    starts = [m.start() for m in re.finditer(rf'\(symbol\s*\(lib_id "{re.escape(lib_id)}"\)', text)]
     assert starts, f"no placed {lib_id} block in schematic"
     for start in reversed(starts):
         depth = 0

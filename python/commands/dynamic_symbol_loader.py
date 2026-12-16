@@ -21,6 +21,7 @@ from utils.sexpr_format import (
     escape_sexpr_string,
     match_paren,
     paren_delta,
+    prettify,
     unescape_sexpr_string,
 )
 from utils.sheet_tree import instance_paths, project_name
@@ -623,12 +624,17 @@ class DynamicSymbolLoader:
         if not symbol_block:
             raise ValueError(f"Symbol '{symbol_name}' not found in library '{library_name}'")
 
-        # Indent the block to match lib_symbols indentation (4 spaces for top-level)
-        indented_lines = []
-        for line in symbol_block.split("\n"):
-            # Add 4-space indent for the content inside lib_symbols
-            indented_lines.append("    " + line if line.strip() else line)
-        indented_block = "\n".join(indented_lines)
+        # Reformat to KiCad's canonical layout (one tab per nesting level --
+        # see utils.sexpr_format.prettify) rather than hand-rolled spaces, so
+        # the injected block matches the rest of a KiCad-10 file (which is
+        # tab-indented). prettify() only moves whitespace outside quoted
+        # strings, so the symbol's own (arbitrarily spaced) text survives
+        # intact. The block becomes a child of (lib_symbols ...), itself a
+        # direct child of the root -- two tabs deep.
+        pretty_block = prettify(symbol_block).rstrip("\n")
+        indented_block = "\n".join(
+            ("\t\t" + line) if line.strip() else line for line in pretty_block.split("\n")
+        )
 
         # Find the end of lib_symbols section using string search (format-independent,
         # works even when sexpdata.dumps() has compacted the file to a single line)
@@ -640,8 +646,12 @@ class DynamicSymbolLoader:
         if lib_sym_end == -1:
             raise ValueError("The lib_symbols section in the schematic is not closed")
 
-        # Insert the symbol block just before the closing ) of lib_symbols
-        content = content[:lib_sym_end] + "\n    " + indented_block + "\n  " + content[lib_sym_end:]
+        # Insert the symbol block just before the closing ) of lib_symbols.
+        # The existing trailing whitespace right before that ")" (whatever it
+        # is -- a tab, spaces, or nothing on a compacted file) is discarded
+        # and replaced with our own, so the two can never mix on one line.
+        head = content[:lib_sym_end].rstrip(" \t\n")
+        content = head + "\n" + indented_block + "\n\t" + content[lib_sym_end:]
 
         write_text_atomic(schematic_path, content, newline)
 
@@ -1093,20 +1103,38 @@ class DynamicSymbolLoader:
             attrs_line = "    (exclude_from_sim no) (in_bom yes) (on_board yes) (dnp no)\n"
 
         mirror_str = " (mirror y)" if mirror_y else ""
-        instance_block = (
-            f'  (symbol (lib_id "{escape_sexpr_string(full_lib_id)}")'
+        raw_block = (
+            f'(symbol (lib_id "{escape_sexpr_string(full_lib_id)}")'
             f" (at {_fmt(x)} {_fmt(y)} {_fmt(angle)})"
             f"{mirror_str} (unit {unit})\n"
             f"{attrs_line}"
             f'    (uuid "{new_uuid}")\n'
             f"{body}\n"
-            "  )"
+            ")"
+        )
+
+        # Reformat to KiCad's canonical layout (one tab per nesting level --
+        # see utils.sexpr_format.prettify). prettify() only moves whitespace
+        # outside quoted strings, so it is safe to feed it the hand-built
+        # string above regardless of its (irrelevant) internal spacing; the
+        # library-extracted (effects ...) blocks in `body` can carry their
+        # own tabs from the source file and those are normalized the same
+        # way. This is what previously produced the mixed tab/space
+        # indentation that tripped validate_schematic's indent_depth_mismatch
+        # check even though kicad-cli loaded the file fine. The placed
+        # symbol is a direct child of the schematic root -- one tab deep.
+        pretty = prettify(raw_block).rstrip("\n")
+        instance_block = "\n".join(
+            ("\t" + line) if line.strip() else line for line in pretty.split("\n")
         )
 
         # Insert before (sheet_instances using direct string search.
         # This works for both pretty-printed and sexpdata-compacted single-line files.
         insert_marker = "(sheet_instances"
         insert_at = content.rfind(insert_marker)
+        # Discard whatever whitespace already precedes the insertion point
+        # (a tab, spaces, or nothing on a compacted file) and supply our own,
+        # so the new block's indentation never mixes with a leftover prefix.
         if insert_at == -1:
             # Hierarchical sub-sheets don't carry (sheet_instances ...) — only the
             # root .kicad_sch does. Fall back to inserting just before the final
@@ -1115,9 +1143,11 @@ class DynamicSymbolLoader:
             if not stripped.endswith(")"):
                 raise ValueError("Could not find insertion point in schematic")
             insert_at = len(stripped) - 1
-            content = content[:insert_at] + instance_block + "\n" + content[insert_at:]
+            head = content[:insert_at].rstrip(" \t\n")
+            content = head + "\n" + instance_block + "\n" + content[insert_at:]
         else:
-            content = content[:insert_at] + instance_block + "\n  " + content[insert_at:]
+            head = content[:insert_at].rstrip(" \t\n")
+            content = head + "\n" + instance_block + "\n\t" + content[insert_at:]
 
         write_text_atomic(schematic_path, content, newline)
 

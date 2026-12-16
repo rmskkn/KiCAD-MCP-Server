@@ -35,8 +35,15 @@ _SCH = """(kicad_sch (version 20231120) (generator test)
 
 
 def _placed_footprint(schematic_text: str) -> str:
-    """Return the Footprint value of the placed instance (outside lib_symbols)."""
-    instance = schematic_text[schematic_text.rfind("(symbol (lib_id") :]
+    """Return the Footprint value of the placed instance (outside lib_symbols).
+
+    The placed instance is found by the first ``(symbol`` optionally followed
+    by whitespace then ``(lib_id`` -- tolerant of both the legacy single-line
+    header and the canonical one-tab-per-level layout the writer now uses.
+    """
+    m = re.search(r"\(symbol\s*\(lib_id", schematic_text)
+    assert m is not None, f"no placed instance in:\n{schematic_text[:2000]}"
+    instance = schematic_text[m.start() :]
     m = re.search(r'\(property "Footprint" "([^"]*)"', instance)
     return m.group(1) if m else ""
 
@@ -77,7 +84,9 @@ def test_inherited_footprint_with_quote_survives_escaping(tmp_path: Path) -> Non
     loader = DynamicSymbolLoader(project_path=p.parent)
     loader.create_component_instance(p, "MyLib", "ESP32", reference="U1", x=100, y=100)
     text = p.read_text(encoding="utf-8")
-    instance = text[text.rfind("(symbol (lib_id") :]
+    m = re.search(r"\(symbol\s*\(lib_id", text)
+    assert m is not None
+    instance = text[m.start() :]
     m = re.search(r'\(property "Footprint" "((?:[^"\\]|\\.)*)"', instance)
     assert m is not None
     assert m.group(1) == 'My \\"quoted\\" Lib:FP-1'

@@ -141,10 +141,18 @@ def _place(sch: Path, library: str, symbol: str, reference: str, **kwargs: Any) 
 
 
 def _placed_symbol_header(content: str, lib_id: str) -> str:
-    """The ``(symbol (lib_id ...) ...)`` opening line plus its attribute line."""
+    """The placed ``(symbol (lib_id ...) ...)`` block's opening attributes,
+    from the ``(symbol`` token up to (not including) the ``(uuid ...)`` line.
+
+    Tolerant of both the legacy single-line header
+    (``(symbol (lib_id "X") (at ...) (unit 1)``) and the canonical
+    one-tab-per-level KiCad layout (``(symbol`` / ``(lib_id "X")`` / ``(at ...)``
+    each on their own line) that the writer now produces.
+    """
     m = re.search(
-        r"\(symbol \(lib_id \"" + re.escape(lib_id) + r"\"\)[^\n]*\n[^\n]*",
+        r"\(symbol\s*\(lib_id \"" + re.escape(lib_id) + r"\"\).*?(?=\(uuid)",
         content,
+        re.DOTALL,
     )
     assert m is not None, f"no placed symbol for {lib_id} in:\n{content[:2000]}"
     return m.group(0)
