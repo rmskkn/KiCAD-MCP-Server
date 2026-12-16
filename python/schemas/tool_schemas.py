@@ -1127,6 +1127,13 @@ COMPONENT_TOOLS = [
                     "minimum": 1,
                     "default": 1,
                 },
+                "startReference": {
+                    "type": "string",
+                    "description": (
+                        "Starting reference combining prefix and number (e.g. 'R5'); "
+                        "an alternative to giving referencePrefix/startNumber separately"
+                    ),
+                },
                 "footprint": {
                     "type": "string",
                     "description": "Footprint library:name",
@@ -1138,7 +1145,7 @@ COMPONENT_TOOLS = [
                 },
                 "count": {
                     "type": "integer",
-                    "description": "Total number of components to place",
+                    "description": "Total number of components to place (defaults to rows * columns for grid)",
                     "minimum": 1,
                 },
                 "startX": {
@@ -1157,6 +1164,14 @@ COMPONENT_TOOLS = [
                     "type": "number",
                     "description": "Vertical spacing in mm (for grid pattern)",
                 },
+                "columnSpacing": {
+                    "type": "number",
+                    "description": "Spacing between columns in mm; alias for spacingX",
+                },
+                "rowSpacing": {
+                    "type": "number",
+                    "description": "Spacing between rows in mm; alias for spacingY",
+                },
                 "radius": {
                     "type": "number",
                     "description": "Circle radius in mm (for circular pattern)",
@@ -1173,10 +1188,8 @@ COMPONENT_TOOLS = [
                 },
             },
             "required": [
-                "referencePrefix",
                 "footprint",
                 "pattern",
-                "count",
                 "startX",
                 "startY",
             ],
@@ -1185,7 +1198,7 @@ COMPONENT_TOOLS = [
     {
         "name": "align_components",
         "title": "Align Components",
-        "description": "Aligns multiple components horizontally or vertically.",
+        "description": "Aligns multiple components horizontally, vertically, or on a grid.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1195,17 +1208,24 @@ COMPONENT_TOOLS = [
                     "items": {"type": "string"},
                     "minItems": 2,
                 },
-                "direction": {
+                "alignmentType": {
                     "type": "string",
-                    "enum": ["horizontal", "vertical"],
-                    "description": "Alignment direction",
+                    "enum": ["horizontal", "vertical", "grid"],
+                    "description": "Alignment type",
                 },
                 "spacing": {
                     "type": "number",
-                    "description": "Spacing between components in mm (optional, for even distribution)",
+                    "description": "Spacing between components in mm (optional, for even distribution, or the grid pitch for 'grid')",
+                },
+                "referenceComponent": {
+                    "type": "string",
+                    "description": (
+                        "Reference designator of a component to use as the alignment "
+                        "anchor instead of the group average"
+                    ),
                 },
             },
-            "required": ["references", "direction"],
+            "required": ["references", "alignmentType"],
         },
     },
     {

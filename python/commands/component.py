@@ -1755,25 +1755,52 @@ class ComponentCommands(PlacementOptimizerCommands):
                     "errorDetails": "Load or create a board first",
                 }
 
-            component_id = params.get("componentId")
+            component_id = params.get("componentId") or params.get("footprint")
             pattern = params.get("pattern", "grid")  # grid or circular
             count = params.get("count")
-            reference_prefix = params.get("referencePrefix", "U")
+            reference_prefix = params.get("referencePrefix")
+            start_reference = params.get("startReference")
+            start_number = params.get("startNumber")
             value = params.get("value")
 
-            if not component_id or not count:
+            # "startReference" (zod) packs a prefix and a starting index in
+            # one string (e.g. "R5" -> prefix "R", start number 5); it is an
+            # alias for referencePrefix/startNumber given separately.
+            if start_reference and not reference_prefix:
+                m = re.match(r"^([A-Za-z_]+)(\d+)?$", start_reference)
+                if m:
+                    reference_prefix = m.group(1)
+                    if start_number is None and m.group(2):
+                        start_number = int(m.group(2))
+            if reference_prefix is None:
+                reference_prefix = "U"
+            if start_number is None:
+                start_number = 1
+
+            if not component_id:
                 return {
                     "success": False,
                     "message": "Missing parameters",
-                    "errorDetails": "componentId and count are required",
+                    "errorDetails": "componentId (or footprint) is required",
                 }
 
             if pattern == "grid":
                 start_position = params.get("startPosition")
+                if start_position is None:
+                    start_x = params.get("startX")
+                    start_y = params.get("startY")
+                    if start_x is not None and start_y is not None:
+                        start_position = {"x": start_x, "y": start_y, "unit": "mm"}
                 rows = params.get("rows")
                 columns = params.get("columns")
                 spacing_x = params.get("spacingX")
+                if spacing_x is None:
+                    spacing_x = params.get("columnSpacing")
                 spacing_y = params.get("spacingY")
+                if spacing_y is None:
+                    spacing_y = params.get("rowSpacing")
+                if count is None and rows and columns:
+                    count = rows * columns
                 rotation = params.get("rotation", 0)
                 layer = params.get("layer", "F.Cu")
 
@@ -1781,7 +1808,11 @@ class ComponentCommands(PlacementOptimizerCommands):
                     return {
                         "success": False,
                         "message": "Missing grid parameters",
-                        "errorDetails": "For grid pattern, startPosition, rows, columns, spacingX, and spacingY are required",
+                        "errorDetails": (
+                            "For grid pattern, startPosition (or startX/startY), rows, "
+                            "columns, and spacingX/spacingY (or columnSpacing/rowSpacing) "
+                            "are required"
+                        ),
                     }
 
                 if rows * columns != count:
@@ -1802,6 +1833,7 @@ class ComponentCommands(PlacementOptimizerCommands):
                     value,
                     rotation,
                     layer,
+                    start_number,
                 )
 
             elif pattern == "circular":
@@ -1812,11 +1844,14 @@ class ComponentCommands(PlacementOptimizerCommands):
                 rotation_offset = params.get("rotationOffset", 0)
                 layer = params.get("layer", "F.Cu")
 
-                if not center or not radius or not angle_step:
+                if not center or not radius or not angle_step or not count:
                     return {
                         "success": False,
                         "message": "Missing circular parameters",
-                        "errorDetails": "For circular pattern, center, radius, and angleStep are required",
+                        "errorDetails": (
+                            "For circular pattern, center, radius, angleStep, and count "
+                            "are required"
+                        ),
                     }
 
                 placed_components = self._place_circular_array(
@@ -1830,6 +1865,7 @@ class ComponentCommands(PlacementOptimizerCommands):
                     value,
                     rotation_offset,
                     layer,
+                    start_number,
                 )
 
             else:
@@ -1864,9 +1900,17 @@ class ComponentCommands(PlacementOptimizerCommands):
                 }
 
             references = params.get("references", [])
-            alignment = params.get("alignment", "horizontal")  # horizontal, vertical, or edge
+            # "alignment" is the historical key; "alignmentType" (zod) and
+            # "direction" (JSON-RPC schema) are aliases for the same thing.
+            alignment = (
+                params.get("alignment")
+                or params.get("alignmentType")
+                or params.get("direction")
+                or "horizontal"
+            )
             distribution = params.get("distribution", "none")  # none, equal, or spacing
             spacing = params.get("spacing")
+            reference_component = params.get("referenceComponent")
 
             if not references or len(references) < 2:
                 return {
@@ -1887,11 +1931,29 @@ class ComponentCommands(PlacementOptimizerCommands):
                     }
                 components.append(module)
 
+            # Resolve an optional anchor component: the line/grid the others
+            # snap to is taken from its position instead of the group average.
+            reference_module = None
+            if reference_component:
+                reference_module = self.board.FindFootprintByReference(reference_component)
+                if not reference_module:
+                    return {
+                        "success": False,
+                        "message": "Reference component not found",
+                        "errorDetails": f"Could not find component: {reference_component}",
+                    }
+
             # Perform alignment based on selected option
             if alignment == "horizontal":
-                self._align_components_horizontally(components, distribution, spacing)
+                self._align_components_horizontally(
+                    components, distribution, spacing, reference_module
+                )
             elif alignment == "vertical":
-                self._align_components_vertically(components, distribution, spacing)
+                self._align_components_vertically(
+                    components, distribution, spacing, reference_module
+                )
+            elif alignment == "grid":
+                self._align_components_to_grid(components, spacing, reference_module)
             elif alignment == "edge":
                 edge = params.get("edge")
                 if not edge:
@@ -1905,7 +1967,7 @@ class ComponentCommands(PlacementOptimizerCommands):
                 return {
                     "success": False,
                     "message": "Invalid alignment option",
-                    "errorDetails": "Alignment must be 'horizontal', 'vertical', or 'edge'",
+                    "errorDetails": "Alignment must be 'horizontal', 'vertical', 'grid', or 'edge'",
                 }
 
             # Prepare result data
@@ -2125,6 +2187,7 @@ class ComponentCommands(PlacementOptimizerCommands):
         value: str,
         rotation: float,
         layer: str,
+        start_number: int = 1,
     ) -> List[Dict[str, Any]]:
         """Place components in a grid pattern and return the list of placed components"""
         placed = []
@@ -2147,7 +2210,7 @@ class ComponentCommands(PlacementOptimizerCommands):
                 y = start_position["y"] + (row * spacing_y)
 
                 # Generate reference
-                index = row * columns + col + 1
+                index = row * columns + col + start_number
                 component_reference = f"{reference_prefix}{index}"
 
                 # Place component
@@ -2179,6 +2242,7 @@ class ComponentCommands(PlacementOptimizerCommands):
         value: str,
         rotation_offset: float,
         layer: str,
+        start_number: int = 1,
     ) -> List[Dict[str, Any]]:
         """Place components in a circular pattern and return the list of placed components"""
         placed = []
@@ -2196,7 +2260,7 @@ class ComponentCommands(PlacementOptimizerCommands):
             y = center["y"] + (radius * math.sin(angle_rad))
 
             # Generate reference
-            component_reference = f"{reference_prefix}{i+1}"
+            component_reference = f"{reference_prefix}{i + start_number}"
 
             # Calculate rotation (pointing outward from center)
             component_rotation = angle + rotation_offset
@@ -2219,15 +2283,22 @@ class ComponentCommands(PlacementOptimizerCommands):
         return placed
 
     def _align_components_horizontally(
-        self, components: List[pcbnew.FOOTPRINT], distribution: str, spacing: Optional[float]
+        self,
+        components: List[pcbnew.FOOTPRINT],
+        distribution: str,
+        spacing: Optional[float],
+        reference_module: Optional[pcbnew.FOOTPRINT] = None,
     ) -> None:
         """Align components horizontally and optionally distribute them"""
         if not components:
             return
 
-        # Find the average Y coordinate
-        y_sum = sum(module.GetPosition().y for module in components)
-        y_avg = y_sum // len(components)
+        # Anchor to the reference component's Y when given, else the average
+        if reference_module is not None:
+            y_avg = reference_module.GetPosition().y
+        else:
+            y_sum = sum(module.GetPosition().y for module in components)
+            y_avg = y_sum // len(components)
 
         # Sort components by X position
         components.sort(key=lambda m: m.GetPosition().x)
@@ -2265,15 +2336,22 @@ class ComponentCommands(PlacementOptimizerCommands):
                 components[i].SetPosition(pcbnew.VECTOR2I(x_current, pos.y))
 
     def _align_components_vertically(
-        self, components: List[pcbnew.FOOTPRINT], distribution: str, spacing: Optional[float]
+        self,
+        components: List[pcbnew.FOOTPRINT],
+        distribution: str,
+        spacing: Optional[float],
+        reference_module: Optional[pcbnew.FOOTPRINT] = None,
     ) -> None:
         """Align components vertically and optionally distribute them"""
         if not components:
             return
 
-        # Find the average X coordinate
-        x_sum = sum(module.GetPosition().x for module in components)
-        x_avg = x_sum // len(components)
+        # Anchor to the reference component's X when given, else the average
+        if reference_module is not None:
+            x_avg = reference_module.GetPosition().x
+        else:
+            x_sum = sum(module.GetPosition().x for module in components)
+            x_avg = x_sum // len(components)
 
         # Sort components by Y position
         components.sort(key=lambda m: m.GetPosition().y)
@@ -2341,6 +2419,35 @@ class ComponentCommands(PlacementOptimizerCommands):
                 module.SetPosition(pcbnew.VECTOR2I(pos.x, bottom - 2000000))  # 2mm offset from edge
         else:
             logger.warning(f"Unknown edge alignment: {edge}")
+
+    def _align_components_to_grid(
+        self,
+        components: List[pcbnew.FOOTPRINT],
+        spacing: Optional[float],
+        reference_module: Optional[pcbnew.FOOTPRINT] = None,
+    ) -> None:
+        """Snap each component's position to the nearest point on a square grid.
+
+        ``spacing`` (mm) is the grid pitch, defaulting to 1 mm. The grid's
+        origin is the reference component's position when given, else the
+        board origin, so the reference itself never moves.
+        """
+        if not components:
+            return
+
+        spacing_mm = spacing if spacing else 1.0
+        spacing_nm = int(spacing_mm * 1000000)
+        if spacing_nm <= 0:
+            spacing_nm = 1000000
+
+        origin_x = reference_module.GetPosition().x if reference_module else 0
+        origin_y = reference_module.GetPosition().y if reference_module else 0
+
+        for module in components:
+            pos = module.GetPosition()
+            new_x = origin_x + round((pos.x - origin_x) / spacing_nm) * spacing_nm
+            new_y = origin_y + round((pos.y - origin_y) / spacing_nm) * spacing_nm
+            module.SetPosition(pcbnew.VECTOR2I(new_x, new_y))
 
     # -----------------------------------------------------------------------
     # check_courtyard_overlaps

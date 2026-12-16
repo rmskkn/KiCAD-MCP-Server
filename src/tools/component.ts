@@ -657,31 +657,53 @@ export function registerComponentTools(server: McpServer, callKicadScript: Comma
     "place_component_array",
     "Place a rectangular grid array of identical components on the PCB with configurable row/column spacing.",
     {
-      componentId: z.string().describe("Component identifier"),
+      componentId: z.string().optional().describe("Component identifier"),
       startPosition: z
         .object({
           x: z.number(),
           y: z.number(),
           unit: z.enum(["mm", "inch", "mil"]),
         })
-        .describe("Starting position"),
-      rows: z.number().describe("Number of rows"),
-      columns: z.number().describe("Number of columns"),
-      rowSpacing: z.number().describe("Spacing between rows"),
-      columnSpacing: z.number().describe("Spacing between columns"),
-      startReference: z.string().optional().describe("Starting reference (e.g., 'R1')"),
-      footprint: z.string().optional().describe("Footprint name"),
+        .optional()
+        .describe("Starting position (grid pattern); alternative to startX/startY"),
+      startX: z.number().optional().describe("Starting X coordinate in mm (grid pattern)"),
+      startY: z.number().optional().describe("Starting Y coordinate in mm (grid pattern)"),
+      rows: z.number().optional().describe("Number of rows (grid pattern)"),
+      columns: z.number().optional().describe("Number of columns (grid pattern)"),
+      rowSpacing: z.number().optional().describe("Spacing between rows; alias for spacingY"),
+      columnSpacing: z.number().optional().describe("Spacing between columns; alias for spacingX"),
+      spacingX: z.number().optional().describe("Horizontal spacing in mm (grid pattern)"),
+      spacingY: z.number().optional().describe("Vertical spacing in mm (grid pattern)"),
+      startReference: z
+        .string()
+        .optional()
+        .describe(
+          "Starting reference combining prefix and number (e.g., 'R1'); an alternative to " +
+            "giving referencePrefix/startNumber separately",
+        ),
+      referencePrefix: z
+        .string()
+        .optional()
+        .describe("Reference prefix (e.g., 'R' for R1, R2, R3...)"),
+      startNumber: z.number().optional().describe("Starting number for references"),
+      footprint: z.string().optional().describe("Footprint name; alternative to componentId"),
       value: z.string().optional().describe("Component value"),
       rotation: z.number().optional().describe("Rotation in degrees"),
     },
     async ({
       componentId,
       startPosition,
+      startX,
+      startY,
       rows,
       columns,
       rowSpacing,
       columnSpacing,
+      spacingX,
+      spacingY,
       startReference,
+      referencePrefix,
+      startNumber,
       footprint,
       value,
       rotation,
@@ -690,11 +712,17 @@ export function registerComponentTools(server: McpServer, callKicadScript: Comma
       const result = await callKicadScript("place_component_array", {
         componentId,
         startPosition,
+        startX,
+        startY,
         rows,
         columns,
         rowSpacing,
         columnSpacing,
+        spacingX,
+        spacingY,
         startReference,
+        referencePrefix,
+        startNumber,
         footprint,
         value,
         rotation,
