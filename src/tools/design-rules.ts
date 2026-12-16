@@ -43,11 +43,10 @@ export function registerDesignRuleTools(server: McpServer, callKicadScript: Comm
       requireCourtyard: z
         .boolean()
         .optional()
-        .describe("Whether to require courtyards for all footprints"),
-      courtyardClearance: z
-        .number()
-        .optional()
-        .describe("Minimum clearance between courtyards (mm)"),
+        .describe(
+          "Whether a missing courtyard is a DRC error (true) or ignored (false). Written as " +
+            "the 'missing_courtyard' DRC rule severity in the project file.",
+        ),
     },
     async (params) => {
       logger.debug("Setting design rules");

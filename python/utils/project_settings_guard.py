@@ -61,6 +61,28 @@ def merge_preserved_keys(
         merged["net_settings"] = before["net_settings"]
         changed = True
 
+    # rule_severities (board.design_settings.rule_severities, e.g.
+    # missing_courtyard for set_design_rules' requireCourtyard) is set by a
+    # direct JSON read-modify-write, the same as net_settings above -- no
+    # pcbnew model setter exists for it, so the in-memory BOARD being
+    # serialized by this very save always carries whatever was last loaded
+    # from disk and would otherwise revert it. Restore it from `before`
+    # wholesale, leaving the rest of design_settings (which SaveBoard
+    # legitimately updates, e.g. clearance/track width) flowing from `after`.
+    before_board = before.get("board")
+    after_board = merged.get("board")
+    if isinstance(before_board, dict) and isinstance(after_board, dict):
+        before_ds = before_board.get("design_settings")
+        after_ds = after_board.get("design_settings")
+        if isinstance(before_ds, dict) and isinstance(after_ds, dict):
+            before_sev = before_ds.get("rule_severities")
+            if before_sev is not None and after_ds.get("rule_severities") != before_sev:
+                merged["board"] = {
+                    **after_board,
+                    "design_settings": {**after_ds, "rule_severities": before_sev},
+                }
+                changed = True
+
     old_sch, new_sch = before.get("schematic"), after.get("schematic")
     if isinstance(old_sch, dict) and "variants" in old_sch and isinstance(new_sch, dict):
         if new_sch.get("variants") != old_sch["variants"]:

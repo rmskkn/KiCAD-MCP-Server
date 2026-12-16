@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import os
+import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -27,6 +28,97 @@ from utils.kicad_dru import (
 from utils.subprocess_flags import windows_no_console_flags
 
 logger = logging.getLogger("kicad_interface")
+
+# DRC rule names (board.design_settings.rule_severities keys in .kicad_pro) this
+# module reads/writes. KiCad has no per-rule severity setter exposed to SWIG (the
+# in-memory map is keyed by an internal error-code enum, not a string), so a rule's
+# severity is read and written only in the project file -- the same file kicad-cli
+# pcb drc and the GUI load it from.
+MISSING_COURTYARD_RULE = "missing_courtyard"
+
+
+def _courtyard_pro_path(board: Optional["pcbnew.BOARD"]) -> Optional[str]:
+    """.kicad_pro path next to the loaded board's .kicad_pcb, or None."""
+    if not board:
+        return None
+    try:
+        board_path = board.GetFileName()
+    except Exception:
+        return None
+    if not board_path:
+        return None
+    return str(Path(board_path).with_suffix(".kicad_pro"))
+
+
+def read_rule_severity(pro_path: Optional[str], rule_name: str) -> Optional[str]:
+    """Read one ``rule_severities`` entry from a ``.kicad_pro``, or ``None`` if unreadable/absent."""
+    if not pro_path or not os.path.exists(pro_path):
+        return None
+    try:
+        with open(pro_path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        severities = data.get("board", {}).get("design_settings", {}).get("rule_severities", {})
+        value = severities.get(rule_name)
+        return value if isinstance(value, str) else None
+    except Exception:
+        return None
+
+
+def persist_rule_severity_to_project(
+    pro_path: Optional[str], rule_name: str, severity: str
+) -> Dict[str, Any]:
+    """Read/modify/write ``pro_path`` so a DRC rule severity survives a reload and is
+    picked up by the next ``kicad-cli pcb drc`` / GUI DRC run.
+
+    Returns ``{"persisted": bool, "projectFile"?: str, "warning"?: str}``, mirroring
+    ``persist_netclass_to_project``. Never raises. Atomic write (temp file + replace).
+    """
+    if not pro_path or not os.path.exists(pro_path):
+        return {
+            "persisted": False,
+            "warning": (
+                "no .kicad_pro project file found; "
+                f"'{rule_name}' severity not set and will not persist"
+            ),
+        }
+    try:
+        with open(pro_path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        board_settings = data.setdefault("board", {})
+        if not isinstance(board_settings, dict):
+            board_settings = {}
+            data["board"] = board_settings
+        design_settings = board_settings.setdefault("design_settings", {})
+        if not isinstance(design_settings, dict):
+            design_settings = {}
+            board_settings["design_settings"] = design_settings
+        severities = design_settings.get("rule_severities")
+        if not isinstance(severities, dict):
+            severities = {}
+            design_settings["rule_severities"] = severities
+        severities[rule_name] = severity
+
+        directory = os.path.dirname(pro_path) or "."
+        fd, tmp_path = tempfile.mkstemp(
+            dir=directory, prefix=".rule-severity-", suffix=".kicad_pro"
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+                json.dump(data, handle, indent=2, sort_keys=True)
+                handle.write("\n")
+            os.replace(tmp_path, pro_path)
+        except Exception:
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+            raise
+        return {"persisted": True, "projectFile": pro_path}
+    except Exception as exc:  # report, never fail the command on a persistence error
+        return {
+            "persisted": False,
+            "warning": f"could not persist '{rule_name}' severity to {pro_path}: {exc}",
+        }
 
 
 class DesignRuleCommands:
@@ -141,6 +233,23 @@ class DesignRuleCommands:
             if "holeToHoleMin" in params:
                 design_settings.m_HoleToHoleMin = int(params["holeToHoleMin"] * scale)
 
+            # requireCourtyard: no BOARD_DESIGN_SETTINGS setter is exposed for a
+            # per-rule severity (the live map is keyed by an internal error-code
+            # enum, not by string), so this only persists to the project file's
+            # rule_severities.missing_courtyard -- the same place kicad-cli pcb drc
+            # and the GUI read it from. Takes effect on the next DRC run.
+            require_courtyard: Optional[bool] = None
+            if "requireCourtyard" in params:
+                require_courtyard = bool(params["requireCourtyard"])
+                pro_path_courtyard = _courtyard_pro_path(self.board)
+                persist_courtyard = persist_rule_severity_to_project(
+                    pro_path_courtyard,
+                    MISSING_COURTYARD_RULE,
+                    "error" if require_courtyard else "ignore",
+                )
+                if persist_courtyard.get("warning"):
+                    warnings.append(persist_courtyard["warning"])
+
             # Build response with KiCAD 9.0 compatible properties
             # After UseCustomTrackViaSize(True), GetCurrent* returns the custom values
             response_rules = {
@@ -159,6 +268,14 @@ class DesignRuleCommands:
                 "holeToHoleMin": design_settings.m_HoleToHoleMin / scale,
                 "viasMinAnnularWidth": design_settings.m_ViasMinAnnularWidth / scale,
             }
+            if require_courtyard is not None:
+                response_rules["requireCourtyard"] = require_courtyard
+            else:
+                current_severity = read_rule_severity(
+                    _courtyard_pro_path(self.board), MISSING_COURTYARD_RULE
+                )
+                if current_severity is not None:
+                    response_rules["requireCourtyard"] = current_severity != "ignore"
 
             result = {
                 "success": True,
@@ -215,6 +332,12 @@ class DesignRuleCommands:
                 "copperEdgeClearance": design_settings.m_CopperEdgeClearance / scale,
                 "silkClearance": design_settings.m_SilkClearance / scale,
             }
+
+            current_severity = read_rule_severity(
+                _courtyard_pro_path(self.board), MISSING_COURTYARD_RULE
+            )
+            if current_severity is not None:
+                rules["requireCourtyard"] = current_severity != "ignore"
 
             return {"success": True, "rules": rules}
 

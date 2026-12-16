@@ -60,7 +60,6 @@ pytestmark = [
 # zod-declared (or object-literal-sent) keys the Python handler never reads.
 KNOWN_ZOD_UNREAD: Dict[str, Set[str]] = {
     "list_libraries": {"search_paths"},
-    "set_design_rules": {"courtyardClearance", "requireCourtyard"},
 }
 
 # tool_schemas.py property names the Python handler never reads.
