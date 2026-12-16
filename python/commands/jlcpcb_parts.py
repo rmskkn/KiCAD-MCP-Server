@@ -322,6 +322,7 @@ class JLCPCBPartsManager:
         self,
         query: Optional[str] = None,
         category: Optional[str] = None,
+        subcategory: Optional[str] = None,
         package: Optional[str] = None,
         library_type: Optional[str] = None,
         manufacturer: Optional[str] = None,
@@ -334,6 +335,8 @@ class JLCPCBPartsManager:
         Args:
             query: Free-text search (searches description, mfr part, LCSC)
             category: Filter by category name
+            subcategory: Filter by subcategory name (internal; used by
+                suggest_alternatives)
             package: Filter by package type
             library_type: Filter by "Basic", "Extended", or "Preferred"
             manufacturer: Filter by manufacturer name
@@ -370,6 +373,10 @@ class JLCPCBPartsManager:
         if category:
             sql_parts.append("AND category LIKE ?")
             params.append(f"%{category}%")
+
+        if subcategory:
+            sql_parts.append("AND subcategory LIKE ?")
+            params.append(f"%{subcategory}%")
 
         if package:
             sql_parts.append("AND package LIKE ?")
@@ -519,9 +526,14 @@ class JLCPCBPartsManager:
         if not part:
             return []
 
-        # Search for parts in same category with same package
+        # Same subcategory (e.g. "MOSFETs") and package. The category column
+        # holds the parent bucket ("Transistors/Thyristors"), so filtering it
+        # by the subcategory name matched nothing.
         alternatives = self.search_parts(
-            category=part["subcategory"], package=part["package"], in_stock=True, limit=limit * 3
+            subcategory=part["subcategory"],
+            package=part["package"],
+            in_stock=True,
+            limit=limit * 3,
         )
 
         # Filter out the original part
