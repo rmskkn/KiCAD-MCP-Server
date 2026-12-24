@@ -13,6 +13,12 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### Bug Fixes
 
+- **The Python worker gets no Windows `PYTHONPATH` on Linux and macOS.** With
+  `PYTHONPATH` unset, the server set it to KiCad 9.0's Windows site-packages
+  path on every platform, and each KiCad that `launch_kicad_ui` started
+  inherited it. Only Windows gets that fallback now; elsewhere the variable
+  stays unset.
+
 - **`suggest_jlcpcb_alternatives` finds alternatives.** It passed the part's
   subcategory (for example "MOSFETs") to the category filter, which checks the
   broader category column ("Transistors/Thyristors"), so every call answered
