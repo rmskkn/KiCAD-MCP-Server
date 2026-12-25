@@ -13,6 +13,14 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### Bug Fixes
 
+- **`replace_schematic_component` no longer corrupts the schematic.**
+  Rewriting a field whose value held an escaped quote (every power
+  symbol's Description) spliced the new value into the old one and left
+  the `.kicad_sch` unparseable. Field writes now match the whole quoted
+  value, `edit_schematic_component` refuses to write a file that would
+  not parse, and a power-symbol swap keeps the new symbol's Value and
+  Description.
+
 - **The Python worker gets no Windows `PYTHONPATH` on Linux and macOS.** With
   `PYTHONPATH` unset, the server set it to KiCad 9.0's Windows site-packages
   path on every platform, and each KiCad that `launch_kicad_ui` started
